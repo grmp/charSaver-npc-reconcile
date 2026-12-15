@@ -83,7 +83,8 @@ test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and
     await until(()=>find('Assess with Jev'));
     assert.ok(input.disabled && form.inert);
     find('Assess with Jev').onclick();
-    await until(()=>find('Deactivate selected')?.disabled===false);
+    await until(()=>find('Select eligible')?.hidden===false);
+    assert.equal(find('Deactivate selected').disabled,true);
     assert.ok(modal().tree.filter(e=>e.type==='checkbox').every(e=>!e.checked));
     find('Select eligible').onclick();
     find('Deactivate selected').onclick();
@@ -106,4 +107,58 @@ test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and
         assert.ok(!input.disabled && !modal());
         assert.equal(writes.length,2);
     }
+});
+
+import { renderReview } from '../review.js';
+import { analyze } from '../analysis.js';
+
+function reviewFixture(configured = true) {
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    const scan = analyze(structuredClone(data), 1);
+    const selected = new Set(), choices = [];
+    const render = () => {
+        main.replaceChildren();
+        footer.replaceChildren();
+        renderReview({scan,main,footer,label,selected,writable:true,configured,usage:()=>'',choose:v=>choices.push(v)});
+    };
+    const tab = name => main.tree.find(e=>e.tag==='small' && e.textContent===name).parent;
+    const action = text => footer.tree.find(e=>e.textContent===text);
+    const boxes = () => main.tree.filter(e=>e.type==='checkbox');
+    return {scan,main,footer,label,selected,choices,render,tab,action,boxes};
+}
+test('missing connection explains setup, pending and protected rows have no checkbox',()=>{
+    const ui = reviewFixture(false);
+    ui.render();
+    assert.match(ui.label.textContent,/Set up Jev/);
+    assert.equal(ui.boxes().length,0);
+    assert.equal(ui.tab('Needs Jev').children[1].textContent,'2');
+    ui.action('Set up Jev').onclick();
+    assert.deepEqual(ui.choices,['setup']);
+    ui.tab('Protected').onclick();
+    assert.equal(ui.main.tree.filter(e=>e.tag==='details').length,1);
+    assert.ok(ui.main.tree.some(e=>e.textContent==='Inside the protected recent window'));
+    assert.equal(ui.action('Deactivate selected').hidden,true);
+});
+test('filters preserve explicit selection, distinguish subset checks and explain historical risk',()=>{
+    const ui = reviewFixture();
+    const [a,b] = ui.scan.groups[0].candidates;
+    const scores = Object.fromEntries(Object.keys(questions).map(k=>[k,k==='fullySuperseded'?1:0]));
+    a.decision = {scores,removals:[1,2]};
+    b.decision = {scores:{...scores,historicalSignificance:.8},reason:'historicalSignificance',removals:[1,2]};
+    ui.render();
+    assert.equal(ui.boxes().length,1);
+    assert.equal(ui.boxes()[0].checked,false);
+    ui.action('Select eligible').onclick();
+    assert.equal(ui.action('Check selection with Jev').disabled,false);
+    assert.equal(ui.action('Reassess with Jev').hidden,true);
+    ui.tab('Protected').onclick();
+    assert.equal(ui.boxes().length,0);
+    assert.ok(ui.main.tree.some(e=>e.textContent==='May document a turning point'));
+    ui.tab('Eligible').onclick();
+    assert.equal(ui.boxes()[0].checked,true);
+    a.decision.removals=[1];
+    ui.render();
+    assert.equal(ui.action('Deactivate selected').disabled,false);
+    ui.action('Clear selection').onclick();
+    assert.equal(ui.action('Deactivate selected').disabled,true);
 });

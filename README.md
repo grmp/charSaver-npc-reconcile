@@ -1,4 +1,4 @@
-# NPC Reconcile 1.0.0
+# NPC Reconcile 1.1.0
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -12,9 +12,9 @@ The integration targets the SillyTavern release APIs inspected during developmen
 
 1. Check the displayed book and scope. Chat mode follows `characterSaverWorld`, then native `world_info`. Character mode uses the avatar key and falls back to a unique legacy card name. Manual selection overrides these for review only. Shared books affect every chat using them.
 2. Choose **Scan now** to bypass thresholds. The task waits for generation and importer events to finish, locks chat controls and opens a modal. No story message is sent. **Close / cancel** or Escape ends review. A dispatched field operation must finish verification before the lock can be released.
-3. Expand a row to compare each old value with its surviving replacement, UID and timestamp. The count is structural. Input savings use approximately one token per four characters of update text. Actual savings depend on activation, model and tokenizer.
-4. Choose **Assess with Jev**. Confirm the maximum number of paid requests. Protected entries cannot be selected. All boxes start unchecked. Select eligible entries individually or use **Select eligible**.
-5. Choose **Deactivate selected**. If the proposed set for an NPC changed, confirm a new assessment of that exact set and review its results again. A separate final confirmation lists the book, UIDs, NPC count and savings. Avoid other editors, tabs and writing extensions while applying changes.
+3. Use the count tiles to filter **Eligible** (mint, selectable), **Needs Jev** (amber, waiting for assessment), **Protected** (coral, reason shown) or **All entries**. Expand a row to compare each old value with its surviving replacement, UID and timestamp. Counts refer to entries, which can contain several update blocks. Input savings use approximately one token per four characters of update text. Actual savings depend on activation, model and tokenizer.
+4. If needed, use **Set up Jev** to return to the connection settings, enter your key and scan again. Choose **Assess with Jev**. Confirm the maximum number of paid requests. Protected entries cannot be selected. All boxes start unchecked. Select eligible entries individually or use **Select eligible**.
+5. If the proposed set for an NPC changed, choose **Check selection with Jev**. Only approved choices remain checked. Review the selection and estimated savings, then choose **Deactivate selected**. A separate final confirmation lists the book, UIDs, NPC count and savings. Avoid other editors, tabs and writing extensions while applying changes.
 
 ## Rules and scheduling
 

@@ -6,7 +6,7 @@
 - `decision.js` isolates the six System One judgments, transport and response validation.
 - `workflow.js` owns scheduling, combined assessment, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
-- `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
+- `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
 
 ## Reference checks
 

@@ -1,0 +1,180 @@
+import { eligible, needsAssessment } from './workflow.js';
+
+export function el(parent, tag, text = '', cls = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = cls;
+    parent.append(node);
+    return node;
+}
+export function button(parent, label, action, cls = '') {
+    const b = el(parent, 'button', label, 'menu_button ' + cls);
+    b.type = 'button';
+    b.onclick = action;
+    return b;
+}
+
+const states = { ready: 'Eligible', pending: 'Needs Jev', protected: 'Protected', all: 'All entries' };
+const reasons = {
+    fullySuperseded: 'Jev could not verify that all facts were replaced',
+    uniqueInformation: 'May contain unique information',
+    historicalSignificance: 'May document a turning point',
+    relationshipDevelopment: 'May explain how the relationship developed',
+    unresolvedConsequences: 'May contain an unresolved commitment or conflict',
+    continuityRisk: 'Removing this could break continuity',
+    'Current information': 'Still provides a current relationship value',
+    'Other attributes': 'Contains facts beyond relationship updates',
+    'Recent update': 'Inside the protected recent window',
+};
+const scoreNames = {
+    fullySuperseded: 'Fully replaced', uniqueInformation: 'Unique facts',
+    historicalSignificance: 'Historical significance', relationshipDevelopment: 'Relationship development',
+    unresolvedConsequences: 'Unresolved consequences', continuityRisk: 'Continuity risk',
+};
+
+export function classify(group, row) {
+    if (row.reason || group.profiles.length !== 1) return 'protected';
+    if (!row.decision) return 'pending';
+    return eligible(row) ? 'ready' : 'protected';
+}
+
+export function selectionSets(groups, selected) {
+    return groups.map(g => [g, g.candidates.filter(r => selected.has(r))])
+        .filter(([,rows]) => needsAssessment(rows));
+}
+
+function evidence(details, row, usage) {
+    const pair = el(details, 'div', '', 'nr-pair');
+    const original = el(pair, 'div');
+    el(original, 'small', 'Original update');
+    el(original, 'pre', row.entry.content);
+    const replacements = el(pair, 'div');
+    el(replacements, 'small', 'Surviving evidence');
+    if (!row.replacements.length) el(replacements, 'p', 'No verified replacement.');
+    for (const {from,to} of row.replacements) {
+        const fact = el(replacements, 'div', '', 'nr-fact');
+        el(fact, 'b', from.counterpart + ' · ' + from.property);
+        el(fact, 'div', from.value + ' → ' + to.value);
+        el(fact, 'span', 'UID ' + to.uid + ' · ' + to.timestamp);
+    }
+    const d = row.decision;
+    if (!d) return;
+    const scores = el(details, 'div', '', 'nr-scores');
+    for (const [k,v] of Object.entries(d.scores || {})) {
+        const pass = k === 'fullySuperseded' ? v >= .90 : v <= .10;
+        const cell = el(scores, 'div', '', pass ? 'nr-ready' : 'nr-protected');
+        el(cell, 'span', scoreNames[k]);
+        el(cell, 'b', String(v) + (k === 'fullySuperseded' ? ' / ≥ 0.90' : ' / ≤ 0.10'));
+    }
+    el(details, 'div', 'Jev assessment' + usage(d), 'nr-help');
+}
+
+export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice }) {
+    const groups = [...scan.groups];
+    if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, profiles:[], blocks:[] });
+    const entries = groups.flatMap(group => group.rows.map(row => ({group, row, state:classify(group,row)})));
+    const ready = entries.filter(e => e.state === 'ready');
+    const pending = entries.filter(e => e.state === 'pending');
+    const canAssess = groups.some(g => g.profiles.length === 1 && g.candidates?.length);
+    const checks = [];
+    let filter = 'all';
+    const guidance = !writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.' : notice || (!entries.length ? 'No active NPC updates found. Check the selected lorebook.'
+        : pending.length && !configured ? 'Set up Jev to check candidates. You can inspect the local scan now.'
+        : ready.length ? 'Select eligible updates. Expand a row to compare the original with its replacement.'
+        : pending.length ? 'Scan complete. Check the highlighted updates with Jev before selecting them.'
+        : 'No entries are eligible. Each protected update shows why it was kept.');
+    const filters = el(main, 'div', '', 'nr-metrics');
+    const list = el(main, 'div');
+    const tabs = new Map();
+    function show(key) {
+        filter = key;
+        for (const [k,tab] of tabs) tab.setAttribute('aria-pressed', String(k === filter));
+        list.replaceChildren();
+        checks.length = 0;
+        for (const group of groups) {
+            const visible = entries.filter(e => e.group === group && (filter === 'all' || filter === e.state));
+            if (!visible.length) continue;
+            const head = el(list, 'div', '', 'nr-group');
+            el(head, 'strong', group.name);
+            el(head, 'span', visible.length + ' of ' + group.rows.length + ' entries · ' + group.blocks.length + ' active blocks');
+            for (const {row,state} of visible) {
+                const wrap = el(list, 'div', '', 'nr-row nr-' + state);
+                if (state === 'ready') {
+                    const box = el(wrap, 'input');
+                    box.type = 'checkbox';
+                    box.checked = selected.has(row);
+                    box.setAttribute('aria-label', 'Select ' + group.name + ' UID ' + row.entry.uid);
+                    box.onchange = () => {
+                        if (box.checked) selected.add(row);
+                        else selected.delete(row);
+                        update();
+                    };
+                    checks.push({box,row,wrap});
+                } else el(wrap, 'span', state === 'pending' ? '…' : '–', 'nr-mark');
+                const details = el(wrap, 'details'), summary = el(details, 'summary');
+                const badge = el(summary, 'span', states[state], 'nr-badge');
+                badge.setAttribute('aria-label', states[state]);
+                const info = el(summary, 'div');
+                const stamp = row.blocks.map(b=>b.timestamp).filter(Boolean).join(', ');
+                el(info, 'b', 'UID ' + row.entry.uid + (stamp ? ' · ' + stamp.replaceAll('T',' ') : ''));
+                const reason = row.reason || row.decision?.reason || (group.profiles.length !== 1 ? 'Missing or ambiguous profile' : '');
+                el(info, 'div', state === 'protected' ? reasons[reason] || reason || 'Incomplete Jev assessment'
+                    : state === 'ready' ? 'All facts replaced · Passed Jev checks'
+                    : 'Later updates replace all relationship values', 'nr-reason');
+                el(summary, 'span', '~' + row.tokens + ' tokens', 'nr-tokens');
+                evidence(details, row, usage);
+            }
+        }
+        update();
+    }
+    for (const [key,name] of Object.entries(states)) {
+        const count = key === 'all' ? entries.length : entries.filter(e => e.state === key).length;
+        const tab = button(filters, '', () => show(key), 'nr-' + key);
+        tab.disabled = !count;
+        el(tab,'small',name);
+        el(tab,'strong',String(count));
+        tabs.set(key,tab);
+    }
+    const summary = el(footer, 'div', '', 'nr-selection');
+    summary.setAttribute('aria-live','polite');
+    const actions = el(footer, 'div', '', 'nr-actions');
+    button(actions, 'History', () => choose('history'));
+    let assess;
+    if (canAssess) {
+        if (!configured) button(actions, 'Set up Jev', () => choose('setup'), 'nr-primary');
+        else assess = button(actions, pending.length ? 'Assess with Jev' : 'Reassess with Jev',
+            () => choose('assess'), pending.length && !ready.length ? 'nr-primary' : '');
+    }
+    const select = button(actions, 'Select eligible', () => {
+        if (selected.size === ready.length) selected.clear();
+        else for (const {row} of ready) selected.add(row);
+        if (filter !== 'all' && filter !== 'ready') show('ready');
+        else update();
+    });
+    select.hidden = !ready.length || !writable;
+    const apply = button(actions,'Deactivate selected',()=>choose('apply'),'nr-primary');
+    apply.hidden = select.hidden;
+    function update() {
+        for (const {box,row,wrap} of checks) {
+            box.checked = selected.has(row);
+            wrap.setAttribute('data-selected', String(box.checked));
+        }
+        if (assess) assess.hidden = selected.size > 0;
+        select.textContent = selected.size && selected.size === ready.length ? 'Clear selection' : 'Select eligible';
+        apply.disabled = !writable || !selected.size;
+        const count = selectionSets(scan.groups, selected).reduce((n,[,rs])=>n+rs.length,0);
+        apply.textContent = count ? 'Check selection with Jev' : 'Deactivate selected';
+        label.textContent = selected.size
+            ? count ? 'The selection differs from the assessed set. Check it with Jev before confirming.'
+                : 'Review your selection. Only checked entries will be deactivated after confirmation.'
+            : guidance;
+        const tokens = [...selected].reduce((n,r)=>n+r.tokens,0);
+        summary.textContent = !writable ? 'Review only · Writes unavailable'
+            : selected.size ? selected.size + ' selected · ~' + tokens + ' input tokens potentially saved' +
+                (count ? ' · Changed set needs up to ' + count + ' paid checks' : ' · Confirmation required')
+            : ready.length ? '0 selected · Only eligible entries can be deactivated'
+            : pending.length && configured ? 'Up to ' + pending.length + ' paid requests · No changes yet'
+            : 'No changes made';
+    }
+    show('all');
+}

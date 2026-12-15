@@ -2,23 +2,12 @@ import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
-import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, needsAssessment, restorable, schedule } from './workflow.js';
+import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, restorable, schedule } from './workflow.js';
+
+import { button, el, renderReview, selectionSets } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
-const el = (parent, tag, text = '', cls = '') => {
-    const node = document.createElement(tag);
-    node.textContent = text;
-    node.className = cls;
-    parent.append(node);
-    return node;
-};
-function button(parent, label, action) {
-    const b = el(parent, 'button', label, 'menu_button');
-    b.type = 'button';
-    b.onclick = action;
-    return b;
-}
 const notify = message => toastr.info(message, 'NPC Reconcile', { escapeHtml: true });
 const fail = error => toastr.warning(error.name === 'AbortError' ? 'Task stopped.' :
     error.constructor === Error ? error.message : 'Operation failed. Check connection and history.',
@@ -44,21 +33,45 @@ function start() {
     el(heading, 'b', 'NPC Reconcile');
     el(heading, 'div', '', 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
     const body = el(panel, 'div', '', 'inline-drawer-content');
-    const scopeInfo = el(body, 'div', '', 'nr-scope');
-    const selector = el(body, 'select', '', 'text_pole');
+    const overview = el(body, 'div', '', 'nr-overview');
+    el(overview,'small','Review lorebook');
+    const scopeInfo = el(overview, 'strong');
+    const scopeHelp = el(overview, 'div', '', 'nr-help');
+    const selector = el(overview, 'select', '', 'text_pole');
     selector.setAttribute('aria-label', 'Manual review lorebook');
     function refresh() {
         const previous = selector.value;
         selector.replaceChildren(new Option('Follow charSaver', ''));
         for (const name of context().getWorldInfoNames()) selector.add(new Option(name, name));
         if (previous) selector.value = previous;
-        scopeInfo.textContent = scopeLabel(target(context(), selector.value));
+        const scope = target(context(), selector.value);
+        scopeInfo.textContent = scope.book || 'Choose a lorebook below';
+        scopeHelp.textContent = scope.book ? scope.scope + ' · Changes affect all chats sharing this book.' : 'No book is assigned to this chat.';
+        scanButton.disabled = historyButton.disabled = !scope.book;
     }
     selector.onchange = refresh;
     heading.addEventListener('click', refresh);
+    el(overview, 'p', 'Scan locally, check candidates with Jev, then choose what to deactivate. Chat stays locked during review.', 'nr-help');
+    const launch = el(overview, 'div', '', 'nr-actions');
+    const scanButton = button(launch, 'Scan now', () => manual(false), 'nr-primary');
+    const historyButton = button(launch, 'Reconciliation history', () => manual(true));
     refresh();
-    function field(name, label, type, min = 1) {
-        const wrap = el(body, 'label', '', 'nr-field');
+    const status = el(body, 'div', '', 'nr-help');
+    status.setAttribute('role','status');
+    const manager = el(body,'details');
+    const setup = el(manager,'summary');
+    el(manager,'p','A key is required only for Jev checks. Leave it unsaved to use it in this tab only.', 'nr-help');
+    const rules = el(body,'details');
+    el(rules,'summary','Scan settings & automation');
+    el(rules,'p','Automatic scans follow charSaver. They never deactivate entries.', 'nr-help');
+    function configured() {
+        try { config(); return true; } catch { return false; }
+    }
+    function updateSetup() {
+        setup.textContent = 'Jev connection · ' + (configured() ? 'Configured' : 'Setup needed');
+    }
+    function field(parent, name, label, type, min = 1) {
+        const wrap = el(parent, 'label', '', 'nr-field');
         el(wrap, 'span', label);
         const input = el(wrap, 'input');
         input.type = type;
@@ -80,47 +93,45 @@ function start() {
             settings[name] = type === 'checkbox' ? input.checked : type === 'number' ? input.valueAsNumber : input.value.trim();
             if (['recent','threshold','interval'].includes(name)) settings.reviewed = {};
             revision++; cached = null;
-            save(); defer();
+            updateSetup(); save(); defer();
         };
         return input;
     }
-    field('auto', 'Automatic local scans (charSaver selection)', 'checkbox');
-    field('threshold', 'Scan above active blocks', 'number', 0);
-    field('interval', 'Additional blocks', 'number');
-    field('recent', 'Protect newest blocks', 'number', 0);
-    field('paid', 'Allow automatic paid assessments', 'checkbox');
-    button(body, 'Scan now', () => manual(false));
-    button(body, 'Reconciliation history', () => manual(true));
-    el(body, 'h4', 'Jev · required for deactivation');
-    field('endpoint', 'Endpoint', 'url');
-    field('model', 'Model', 'text');
-    field('timeout', 'Timeout (seconds)', 'number');
-    const password = field('password', 'API key', 'password');
+    field(rules, 'auto', 'Automatic local scans (charSaver selection)', 'checkbox');
+    field(rules, 'threshold', 'Scan above active blocks', 'number', 0);
+    field(rules, 'interval', 'Additional blocks', 'number');
+    field(rules, 'recent', 'Protect newest blocks', 'number', 0);
+    field(rules, 'paid', 'Allow automatic paid assessments', 'checkbox');
+    field(manager, 'endpoint', 'Endpoint', 'url');
+    field(manager, 'model', 'Model', 'text');
+    field(manager, 'timeout', 'Timeout (seconds)', 'number');
+    const password = field(manager, 'password', 'API key', 'password');
     password.placeholder = key ? 'Saved for this account' : 'Session only';
     password.onchange = null;
-    password.oninput = () => { key = password.value; revision++; cached = null; };
+    password.oninput = () => { key = password.value; updateSetup(); revision++; cached = null; };
     function clearKey() {
         key = password.value = '';
         password.placeholder = 'Session only';
-        delete settings.savedKey;
+        delete settings.savedKey; updateSetup();
         revision++; cached = null; save();
     }
-    button(body, 'Save key', () => {
+    const connectionActions = el(manager,'div','','nr-actions');
+    button(connectionActions, 'Save key', () => {
         try {
             config();
             if (!confirm('Store this key in account settings? It is readable by other extensions and may appear in backups.')) return;
             settings.savedKey = key.trim(); save(); password.value = ''; password.placeholder = 'Saved for this account';
         } catch (e) { fail(e); }
     });
-    button(body, 'Clear key', clearKey);
-    button(body, 'Test connection', async () => {
+    button(connectionActions, 'Clear key', clearKey);
+    button(connectionActions, 'Test connection', async () => {
         if (!confirm('Send one potentially paid synthetic request?')) return;
         try {
             const d = await assess(config(), { test: 'Synthetic connectivity check. No real NPC.' });
             notify((Object.keys(d.scores).length === 6 ? 'Connected' : d.reason) + usage(d));
         } catch (e) { fail(e); }
     });
-    const status = el(body, 'p');
+    updateSetup();
     function defer() {
         clearTimeout(timer);
         timer = setTimeout(background, 1000);
@@ -219,9 +230,12 @@ function start() {
                         } else task.controller.abort();
                     };
                     button(header, 'Close / cancel', cancelTask);
-                    el(header, 'b', 'NPC Reconcile · Chat locked');
+                    el(header, 'small', 'NPC Reconcile · Chat locked');
+                    dialog.setAttribute('aria-label','NPC Reconcile');
                     el(header, 'div', scopeLabel(scope), 'nr-scope');
-                    const label = el(header, 'div', 'Reading lorebook…');
+                    const steps = el(header, 'div', '', 'nr-steps');
+                    const label = el(header, 'div', 'Reading lorebook…', 'nr-guide');
+                    label.setAttribute('role','status');
                     const progress = el(header, 'progress');
                     const main = el(dialog, 'main'), footer = el(dialog, 'footer');
                     dialog.oncancel = event => { event.preventDefault(); cancelTask(); };
@@ -239,7 +253,7 @@ function start() {
                     } catch { log = null; }
                     const writable = coordinated && log && navigator.locks && context().SlashCommandParser?.commands?.setentryfield?.callback
                         && document.querySelector('#send_textarea');
-                    await review({ task, scan, log, writable, historyMode, main, footer, label, progress });
+                    await review({ task, scan, log, writable, historyMode, main, footer, steps, label, progress });
                 } finally {
                     task.controller.abort();
                     dialog.remove(); release(); active = null;
@@ -251,10 +265,24 @@ function start() {
         }
     }
 
-    async function review({ task, scan, log, writable, historyMode, main, footer, label, progress }) {
+    async function review({ task, scan, log, writable, historyMode, main, footer, steps, label, progress }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
-        const all = scan.groups.flatMap(g => g.candidates);
+        let notice = '';
+        function step(current) {
+            steps.replaceChildren();
+            if (historyMode) return;
+            if (current === 3) {
+                el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
+                return;
+            }
+            ['Local scan','Jev check','Select & confirm'].forEach((name,i) => {
+                const node = el(steps,'span',(i < current ? '✓' : i+1) + '  ' + name,
+                    i < current ? 'nr-done' : i === current ? 'nr-active' : '');
+                if (i === current) node.setAttribute('aria-current','step');
+            });
+        }
+        const pending = () => scan.groups.filter(g=>g.profiles.length === 1).map(g=>[g,g.candidates.filter(r=>!r.decision)]);
         const selected = new Set();
         const writeNotice = writable ? '' : ' · Review only. Import monitoring, storage, lock or field command unavailable.';
         const action = () => new Promise(resolve => {
@@ -266,7 +294,9 @@ function start() {
             signal.addEventListener('abort', stop, { once: true });
             main.replaceChildren(); footer.replaceChildren();
             progress.value = 0;
-            label.textContent = (historyMode ? 'Reconciliation history' : all.length + ' structural candidates') + writeNotice;
+            progress.hidden = true;
+            step(scan.groups.some(g=>g.candidates.some(eligible)) ? 2 : pending().some(([,rows])=>rows.length) ? 1 : 3);
+            label.textContent = 'Reconciliation history · Restore unchanged entries from a previous batch.' + writeNotice;
             if (historyMode) {
                 if (!log) el(main, 'p', 'History storage unavailable.');
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
@@ -284,48 +314,20 @@ function start() {
                 button(footer, 'Review', () => choose('review'));
                 return;
             }
-            const checks = [];
-            for (const g of scan.groups) {
-                el(main, 'h3', g.name + ' · ' + g.blocks.length + ' active blocks · ' + g.candidates.length + ' candidates');
-                for (const row of g.rows) {
-                    const d = row.decision;
-                    const reason = row.reason || d?.reason || (g.profiles.length !== 1 ? 'Missing or ambiguous profile' : '');
-                    const details = el(main, 'details'), summary = el(details, 'summary');
-                    const box = el(summary, 'input');
-                    box.type = 'checkbox'; box.disabled = !eligible(row);
-                    box.checked = !box.disabled && selected.has(row);
-                    box.setAttribute('aria-label', 'Select UID ' + row.entry.uid);
-                    box.onchange = () => box.checked ? selected.add(row) : selected.delete(row);
-                    checks.push(box);
-                    el(summary, 'span', ' UID ' + row.entry.uid + ' · ' + row.blocks.map(b => b.timestamp).join(', ')
-                        + ' · ' + (reason ? 'Protected · ' + reason : d ? 'Eligible' : 'Needs Jev')
-                        + ' · ~' + row.tokens + ' input tokens');
-                    const pair = el(details, 'div', '', 'nr-pair');
-                    el(pair, 'pre', row.entry.content);
-                    const replacements = el(pair, 'div');
-                    for (const {from,to} of row.replacements)
-                        el(replacements, 'p', from.counterpart + ' · ' + from.property + ' · ' + from.value
-                            + ' → ' + to.value + ' (UID ' + to.uid + ' · ' + to.timestamp + ')');
-                    if (d) el(details, 'p', Object.entries(d.scores || {}).map(([k,v]) => k + ' ' + v).join(' · ') + usage(d));
-                }
-            }
-            for (const r of scan.invalid) el(main, 'p', 'UID ' + r.entry.uid + ' · Protected · ' + r.reason);
-            button(footer, 'Assess with Jev', () => choose('assess')).disabled = !all.length;
-            button(footer, 'Select eligible', () => {
-                for (const box of checks) if (!box.disabled) { box.checked = true; box.onchange(); }
-            });
-            button(footer, 'Deactivate selected', () => choose('apply')).disabled = !writable || !all.some(eligible);
-            button(footer, 'History', () => choose('history'));
+            renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice });
+            notice = '';
         });
         async function assessGroups(groups) {
             const count = groups.reduce((n,[g,rows]) => n + (g.profiles.length === 1 ? rows.length : 0), 0);
             if (!count) { notify('Complete profile evidence is unavailable.'); return false; }
             const profile = config();
             if (!confirm('Assess the proposed removal set with up to ' + count + ' paid requests? Only the affected NPC evidence will be sent.')) return false;
+            step(1);
+            progress.hidden = false;
             progress.max = count;
             let index = 0;
             for (const [g,rows] of groups) await evaluate(g, rows, profile, signal, task.check, row => {
-                label.textContent = 'Assessing UID ' + row.entry.uid;
+                label.textContent = 'Jev check ' + (index+1) + ' of ' + count + ' · ' + row.name + ' · UID ' + row.entry.uid;
                 progress.value = ++index;
             });
             return true;
@@ -337,21 +339,27 @@ function start() {
             footer.replaceChildren(); main.inert = true;
             try {
                 if (choice === 'history' || choice === 'review') { historyMode = choice === 'history'; continue; }
+                if (choice === 'setup') {
+                    manager.open = true;
+                    requestAnimationFrame(() => { manager.scrollIntoView({block:'nearest'}); password.focus(); });
+                    return;
+                }
                 if (choice === 'assess') {
-                    selected.clear();
-                    await assessGroups(scan.groups.map(g => [g,g.candidates]));
+                    const missing = pending();
+                    const groups = missing.some(([,rows])=>rows.length) ? missing : scan.groups.map(g => [g,g.candidates]);
+                    if (await assessGroups(groups)) selected.clear();
                     continue;
                 }
                 const undo = choice !== 'apply';
                 const rows = [...selected];
                 if (!undo) {
                     if (!rows.length) { notify('Select eligible entries first.'); continue; }
-                    const sets = scan.groups.map(g => [g,g.candidates.filter(r => selected.has(r))])
-                        .filter(([,rs]) => needsAssessment(rs));
+                    const sets = selectionSets(scan.groups, selected);
                     if (sets.length) {
                         if (!await assessGroups(sets)) continue;
-                        selected.clear();
-                        notify('Exact selection reassessed. Review the results and select again.');
+                        for (const row of rows) if (!eligible(row)) selected.delete(row);
+                        notice = selected.size ? 'Selection checked. Review the remaining choices before confirming.'
+                            : 'Jev protected the entire selection. No changes were made.';
                         continue;
                     }
                 }
@@ -363,6 +371,7 @@ function start() {
                     + ' NPCs? Estimated input reduction ~' + rows.reduce((n,r) => n+r.tokens,0) + ' tokens. Entries remain recoverable.';
                 if (!confirm(scopeLabel(scope) + '\n' + summary + '\nUIDs ' + items.map(i => i.uid).join(', ')
                     + '\nConfirm no other session or editor is writing this book.')) continue;
+                progress.hidden = false;
                 progress.max = items.length;
                 await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                     ensure(lock, 'Another tab is reconciling this book.');
