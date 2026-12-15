@@ -1,0 +1,26 @@
+#npc-reconcile-panel, #npc-reconcile-task {
+    --nr-accent: var(--SmartThemeQuoteColor, #deb887);
+    color: var(--SmartThemeBodyColor, #eee);
+    overflow-wrap: anywhere;
+}
+#npc-reconcile-panel .nr-field { display:flex; align-items:center; gap: .6em; margin:.4em 0; }
+#npc-reconcile-panel .nr-field span { flex:1; }
+#npc-reconcile-panel .nr-field input:not([type=checkbox]), #npc-reconcile-panel select { width:55%; min-width:0; }
+#npc-reconcile-panel .nr-scope, #npc-reconcile-task .nr-scope { border-left:3px solid var(--nr-accent); padding:.6em; margin:.6em 0; }
+#npc-reconcile-task {
+    width:min(940px,94vw); max-height:90dvh; padding:0; background:var(--SmartThemeBlurTintColor,#202127);
+    backdrop-filter:blur(32px); border:1px solid #8887; border-radius:14px;
+}
+#npc-reconcile-task[open] { display:flex; flex-direction:column; }
+#npc-reconcile-task header, #npc-reconcile-task footer { padding: .8em 1em; flex:none; }
+#npc-reconcile-task main { overflow:auto; padding:0 1em; }
+#npc-reconcile-task::backdrop { background:#0009; }
+#npc-reconcile-task details { border-top:1px solid #8886; padding:.7em 0; }
+#npc-reconcile-task summary { cursor:pointer; }
+#npc-reconcile-task pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.9em; }
+#npc-reconcile-task .nr-pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:1em; }
+#npc-reconcile-task progress { width:100%; accent-color:var(--nr-accent); }
+#npc-reconcile-task h3 { margin:.6em 0; color:var(--nr-accent); }
+#npc-reconcile-task header > button { float:right; }
+#npc-reconcile-task button, #npc-reconcile-panel button { display:inline-block; width:auto; margin: .25em; }
+#npc-reconcile-task button:disabled, #npc-reconcile-task input:disabled { opacity:.45; cursor:not-allowed; }

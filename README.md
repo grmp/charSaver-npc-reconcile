@@ -1,0 +1,58 @@
+# NPC Reconcile 1.0.0
+
+A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
+
+## Installation
+
+Copy the entire **npc-reconcile** folder into `public/scripts/extensions/third-party/` in SillyTavern. Keep the module files beside `index.js`. Reload SillyTavern and open **Extensions → NPC Reconcile**. Use localhost or HTTPS for Web Crypto and Web Locks. No package installation, Director, charSaver or preset changes are needed.
+
+The integration targets the SillyTavern release APIs inspected during development and charSaver 1.2.0. Final in-game testing is pending. Start with a disposable copy of a lorebook. Keep a separate backup.
+
+## Review
+
+1. Check the displayed book and scope. Chat mode follows `characterSaverWorld`, then native `world_info`. Character mode uses the avatar key and falls back to a unique legacy card name. Manual selection overrides these for review only. Shared books affect every chat using them.
+2. Choose **Scan now** to bypass thresholds. The task waits for generation and importer events to finish, locks chat controls and opens a modal. No story message is sent. **Close / cancel** or Escape ends review. A dispatched field operation must finish verification before the lock can be released.
+3. Expand a row to compare each old value with its surviving replacement, UID and timestamp. The count is structural. Input savings use approximately one token per four characters of update text. Actual savings depend on activation, model and tokenizer.
+4. Choose **Assess with Jev**. Confirm the maximum number of paid requests. Protected entries cannot be selected. All boxes start unchecked. Select eligible entries individually or use **Select eligible**.
+5. Choose **Deactivate selected**. If the proposed set for an NPC changed, confirm a new assessment of that exact set and review its results again. A separate final confirmation lists the book, UIDs, NPC count and savings. Avoid other editors, tabs and writing extensions while applying changes.
+
+## Rules and scheduling
+
+The parser handles `Update Name #1`, legacy `Update #1 for Name` and appended `Update for Name` entries. The registered name inside each block identifies the NPC. It requires valid in-story ISO local times (minute or second precision). Names, counterpart names and property keys are matched exactly.
+
+```xml
+<npc_update name="Example" timestamp="2025-07-14T04:19">
+- Relationships=
+  - Alex= role=partner; trust=growing
+</npc_update>
+```
+
+Only later active values for the same NPC, counterpart and property count. Replacing trust alone leaves role necessary. Every block in an entry must qualify. Other attributes always protect the containing entry. Disabled entries are excluded. Ambiguous names, malformed blocks, tied timestamps or unsupported syntax can protect an entire NPC or, for unresolved identities, the book. A unique active original profile is mandatory for Jev.
+
+Automatic local scans and automatic paid assessments default to off. Automatic detection follows the charSaver selection only, waits for quiet after host events, and starts above 10 active blocks per NPC. The next review occurs after 10 additional blocks or a change to previously reviewed evidence. The two newest active blocks per NPC are protected by default. Local background checks leave input available. Automatic assessment requires both switches and a configured connection. It can incur repeated charges on evidence changes. Results are held in memory and invalidated by context or source changes. Notifications never apply changes.
+
+## Jev and privacy
+
+Default connection: loopback bridge `http://127.0.0.1:8787/v1/systemone`, model `jev-latest`, timeout 15 seconds. Supply an independent bearer key and a compatible TypeSafe System One endpoint. Remote endpoints require HTTPS. The bridge or provider must permit the browser origin. Requests use the Director-style JSON model, state and six independent noul questions. **Test connection** sends one synthetic, potentially billable request.
+
+Keys stay in memory by default. **Save key** explicitly stores a key in account extension settings, readable by other extensions and potentially present in backups. **Clear key** removes this tab's key and requests removal from account settings. Reload other tabs. Changing endpoints clears the key. Credentials are never read from Director or charSaver.
+
+Each assessment sends the affected NPC's original profile, active update contents, proposed removal and retained sets, replacement evidence and surviving relationships. Those texts may themselves contain private references. Use a provider you trust, with sufficient context and no silent truncation. No chat history, other NPC profiles or unrelated entries are included. Content is treated as untrusted evidence. Requests are sequential. A subset may require a second paid pass. Provider input/output tokens, when returned, appear separately from savings estimates and elapsed milliseconds.
+
+The initial, **uncalibrated** thresholds require fullySuperseded ≥ 0.90 and uniqueInformation, historicalSignificance, relationshipDevelopment, unresolvedConsequences and continuityRisk each ≤ 0.10. Scores must be complete, numeric, finite and in range before comparison. Missing data, timeouts and uncertain results protect the entry. A model can still make mistakes. Read the evidence before confirming.
+
+## Writes and recovery
+
+The only write interface is the registered **setentryfield** callback with literal file, UID, field `disable` and Boolean text. SillyTavern handles persistence internally and may serialize the entire book. NPC Reconcile compares fresh server reads with the host cache, checks context and evidence, and verifies the entire persisted state after each individual change. No second UID is sent before verification. It never submits a full-book save.
+
+The modal prevents ordinary chat input, sending, swiping and regeneration. Event listeners bracket charSaver's awaited message processing. Unexpected generation, changed context or evidence stops the task. Web Locks serialize NPC Reconcile writes to a book on this origin. There is no server-side transaction or shared lock with unrelated clients. External writes, unannounced importer work or a different importer version cannot be ruled out. Use one editing session. Missing monitoring, lock, storage or field-command capability limits the task to review. After a cache mismatch or unverifiable save, inspect World Info and reload before another attempt.
+
+Open **Reconciliation history** for the selected book. **Undo last reconciliation** targets the newest batch with verified entries. **Restore verified entries** targets an individual batch. Only unchanged, still-disabled entries with verified ownership qualify. Review the UID list. Skipped entries stay untouched. An observed external edit invalidates ownership. A change reverted identically while the extension was offline cannot be detected by fingerprints.
+
+After interruption, inspect each UID. Verified changes can be restored. Pending items have no verified write. Writing or restoring items have an unknown outcome and require manual inspection. Never assume a timed-out save failed. Resolve uncertain items in World Info, then run a fresh scan for unfinished work. Cancellation never rolls back confirmed changes automatically.
+
+The journal is browser-local, partitioned by a random account storage identifier. It stores operation IDs, timestamps, book names, UIDs, flags, hashes, reason codes, replacement UIDs and statuses. Clearing browser storage or changing browsers can lose history. Settings include hashed scheduling metadata. No raw NPC contents, model prompts or credentials are written to the journal.
+
+## Development
+
+Run `node --test test/*.mjs` with Node 24+ (tested with Node 26). All tests use synthetic data and mocked APIs. See HANDOFF.md for validation and manual checks.

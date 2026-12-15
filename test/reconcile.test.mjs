@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { analyze, resolveBook, canonical } from '../analysis.js';
+import { assess, evidence, questions, connection } from '../decision.js';
+import { hostIO, observe } from '../host.js';
+import { apply, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, schedule } from '../workflow.js';
+
+const entry = (uid, content, disable = false) => ({ uid, content, disable, key: ['example'], comment: 'Entry ' + uid });
+const block = (n, fields = 'trust=high', name = 'Lena') =>
+    '<npc_update name="' + name + '" timestamp="2025-07-12T10:' + String(n).padStart(2,'0') +
+    '">\n- Relationships=\n  - Marcus= ' + fields + '\n</npc_update>';
+const book = (...updates) => ({ entries: Object.fromEntries([entry(0, '<npc name="Lena">Original</npc>'),
+    ...updates.map((u,i) => typeof u === 'string' ? entry(i+1,u) : u)].map(e => [e.uid,e])) });
+const group = (data, recent = 0) => analyze(data, recent).groups[0];
+const candidates = data => group(data).candidates.map(r => r.entry.uid);
+const config = { endpoint: 'https://test.invalid/api', key: 'dummy-key', model: 'jev-latest', timeout: 1 };
+const answer = (overrides = {}) => ({ ok: true, json: async () => ({ answers: {
+    ...Object.fromEntries(Object.keys(questions).map(k => [k,{type:'noul', noul:k === 'fullySuperseded' ? .9 : .1}])),
+    ...overrides }, usage: {input_tokens:111, output_tokens:6} }) });
+const ok = async () => answer();
+const clean = () => book(block(1),block(2),block(3),block(4));
+
+test('selection respects scope, native fallback and unique legacy names', () => {
+    const cards = [{name:'A', avatar:'a.png'}], metadata = {characterSaverWorld:'C',world_info:'N'};
+    const settings = {lorebookScope:'character',characterLorebooks:{A:'L'}};
+    assert.equal(resolveBook({},metadata).book,'C');
+    assert.equal(resolveBook({},{world_info:'N'}).book,'N');
+    assert.equal(resolveBook(settings,metadata,cards,0).book,'L');
+    cards.push({...cards[0]});
+    assert.equal(resolveBook(settings,metadata,cards,0).book,'');
+    settings.characterLorebooks['avatar:a.png'] = 'X';
+    assert.equal(resolveBook(settings,metadata,cards,0).book,'X');
+    assert.equal(resolveBook(settings,metadata,cards,0,'M').book,'M');
+});
+test('newest active blocks and disabled updates', () => {
+    const data = clean();
+    assert.deepEqual(group(data,2).candidates.map(r=>r.entry.uid),[1,2]);
+    data.entries[4].disable = true;
+    data.entries[2].disable = true;
+    assert.deepEqual(group(data,2).candidates,[]);
+    assert.deepEqual(candidates(data),[1]);
+    assert.deepEqual(candidates(book(block(1),entry(4,block(2),true))),[]);
+});
+test('properties, counterparts, mixed attributes and nonchronological UIDs', () => {
+    const first = block(1,'role=friend; trust=low\n  - Alex= trust=medium');
+    assert.deepEqual(candidates(book(first,block(2))),[]);
+    assert.deepEqual(candidates(book(first,block(2,'role=partner; trust=high'))),[]);
+    assert.deepEqual(candidates(book(block(3,'role=partner; trust=high\n  - Alex= trust=low'),first)),[2]);
+    assert.deepEqual(candidates(book(block(1,'trust=low\n- Goals= survive'),block(2))),[]);
+    assert.deepEqual(candidates(book(block(1),block(2,'trust=low','Other'))),[]);
+});
+test('appended entries are indivisible and naming variants preserve block identity', () => {
+    const data = book(block(1)+'\n'+block(2,'role=friend'),block(3));
+    data.entries[1].comment = 'Update for Lena';
+    data.entries[2].comment = 'Update #3 for Lena';
+    assert.deepEqual(candidates(data),[]);
+    data.entries[2].content = block(3,'trust=high; role=partner');
+    assert.deepEqual(candidates(data),[1]);
+    assert.deepEqual(group(data,2).candidates,[]);
+});
+test('reject invalid dates, equal times, missing names, conflicting identities, malformed content', () => {
+    for (const bad of [block(2),block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
+        block(1,'trust=x',''),block(1)+'extra',block(1)+block(3,'trust=x','Other'),block(1,'trust=x; trust=y'),
+        block(1).replace('</npc_update>',''),block(1,'trust=x; broken')])
+        assert.equal(analyze(book(bad,block(2)),0).groups.flatMap(g=>g.candidates).length,0);
+});
+test('assess only relevant active data and validate complete, unrounded noul scores', async () => {
+    const g = group(book(block(1),block(2),entry(3,block(3,'trust=hidden'),true),block(4,'trust=secret','Other')));
+    const state = evidence(g,g.rows[0],[1]);
+    assert.doesNotMatch(JSON.stringify(state), /hidden|secret/);
+    const good = await assess(config,state,null,async (_,opts) => {
+        assert.doesNotMatch(opts.body,/dummy-key/);
+        assert.equal(opts.redirect,'error');
+        assert.equal(Object.keys(JSON.parse(opts.body).questions).length,6);
+        return answer();
+    });
+    assert.equal(good.reason,undefined);
+    assert.deepEqual(good.usage,[111,6]);
+    for (const [k,v] of [['historicalSignificance',.101],['fullySuperseded',.8999999],['continuityRisk',NaN],
+        ['relationshipDevelopment',Infinity],['uniqueInformation',-1],['unresolvedConsequences','0.01']])
+        assert.ok((await assess(config,state,null,async()=>answer({[k]:{type:'noul',noul:v}}))).reason);
+    assert.ok((await assess(config,state,null,async()=>answer({uniqueInformation:undefined}))).reason);
+    assert.ok((await assess(config,null,null,ok)).reason);
+});
+test('failed connections and timeouts protect candidates', async () => {
+    assert.throws(()=>connection({...config,endpoint:'http://nonlocal.invalid'}));
+    for (const fetcher of [async()=>({ok:false,status:503}),async()=>{throw Error('dummy-key');},
+        (_,o)=>new Promise((_,reject)=>o.signal.addEventListener('abort',()=>reject(Error())))]) {
+        const d = await assess({...config,timeout:.01},{},null,fetcher);
+        assert.ok(d.reason);
+        assert.doesNotMatch(JSON.stringify(d),/dummy-key/);
+    }
+});
+test('combined removals exclude each other from retained evidence, changed set requires reassessment', async () => {
+    const g = group(clean(),2);
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},async(_,opts)=>{
+        const {state} = JSON.parse(opts.body);
+        assert.deepEqual(state.retained.map(r=>r.uid),[3,4]);
+        assert.equal(state.proposedRemovals.length,2);
+        return answer({uniqueInformation:{type:'noul',noul:.7}});
+    });
+    assert.ok(g.candidates.every(r=>!eligible(r)));
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},ok);
+    assert.equal(needsAssessment(g.candidates),false);
+    assert.equal(needsAssessment(g.candidates.slice(1)),true);
+});
+test('changed chat or source while Jev runs invalidates assessment', async()=>{
+    const g = group(clean(),2);
+    let valid = true;
+    await assert.rejects(evaluate(g,g.candidates,config,null,()=>assert.ok(valid),()=>{},async()=>{valid=false;return answer();}));
+    assert.ok(g.candidates.every(r=>!eligible(r)));
+});
+test('threshold, interval, append and change detection',async()=>{
+    const settings = {threshold:3,interval:2};
+    const data = clean();
+    assert.equal((await schedule(group(data),null,{...settings,threshold:4})).due,false);
+    const {snapshot,due} = await schedule(group(data),null,settings);
+    assert.equal(due,true);
+    const run = async()=> (await schedule(group(data),snapshot,settings)).due;
+    assert.equal(await run(),false);
+    data.entries[4].content += block(5);
+    assert.equal(await run(),false);
+    data.entries[4].content += block(6);
+    assert.equal(await run(),true);
+    data.entries[4].content = block(4);
+    data.entries[1].disable = true;
+    assert.equal(await run(),true);
+});
+test('event monitoring brackets asynchronous importer work, serializes tasks and restores controls',async()=>{
+    const gate = new Gate(), events = {};
+    const source = {on:(k,f)=>(events[k]??=[]).push(f),makeFirst:(k,f)=>(events[k]??=[]).unshift(f)};
+    source.makeLast=source.on;
+    const types = Object.fromEntries(['MESSAGE_RECEIVED','GENERATION_STARTED','GENERATION_ENDED','WORLDINFO_UPDATED','CHAT_CHANGED'].map(k=>[k,k]));
+    source.on('MESSAGE_RECEIVED',async()=>assert.equal(gate.imports,1));
+    assert.ok(observe({eventSource:source,eventTypes:types},gate,()=>{},()=>{}));
+    const [begin,importer,end] = events.MESSAGE_RECEIVED;
+    begin(); await importer();
+    const waiting = gate.wait(()=>true,new AbortController().signal);
+    end(); await waiting;
+    const controls = [{inert:false,disabled:false},{inert:true,disabled:true}], original=structuredClone(controls);
+    const doc = {querySelectorAll:()=>controls,addEventListener(){},removeEventListener(){}};
+    for (const outcome of ['done','failed','timeout','cancel']) {
+        await gate.run(async()=>{
+            const release=lockChat(doc);
+            try {
+                assert.ok(controls.every(el=>el.inert && el.disabled));
+                await assert.rejects(gate.run(()=>{}));
+                if (outcome!=='done') throw Error(outcome);
+            } finally {release();}
+        }).catch(e=>assert.equal(e.message,outcome));
+        assert.deepEqual(controls,original);
+        assert.equal(gate.busy,false);
+    }
+});
+async function fixture() {
+    const data=clean(), rows=group(data,2).candidates;
+    await evaluate(group(data,2),rows,config,null,()=>{},()=>{},ok);
+    const scope={book:'A | {{unsafe}}'}, batch=await createBatch(scope,rows), stored=structuredClone(data), calls=[];
+    const context=()=>({loadWorldInfo:async()=>stored,SlashCommandParser:{commands:{setentryfield:{
+        callback:async(args,value)=>{
+            assert.equal(args.file,scope.book);
+            assert.equal(args.field,'disable');
+            calls.push([args.uid,value]); stored.entries[args.uid].disable=value==='true';
+        },
+    }}}});
+    const io=hostIO({context,scope,read:async()=>stored,guard(){},persist(){},progress(){}});
+    return {data,stored,batch,items:batch.items,rows,recent:2,io,calls};
+}
+test('only approved UID flags change, history omits text, subsequent scan is empty',async()=>{
+    const f=await fixture();
+    await apply(f);
+    assert.deepEqual(f.calls,[['1','true'],['2','true']]);
+    assert.doesNotMatch(canonical(f.batch),/Lena|trust|npc_update/);
+    assert.equal(group(f.stored,2).candidates.length,0);
+    f.stored.entries[1].comment='Manual edit';
+    const items=await restorable(f.batch,f.stored,[f.batch]);
+    assert.deepEqual(items.map(i=>i.uid),[2]);
+    await apply({...f,items,data:f.stored,undo:true});
+    assert.deepEqual(f.stored.entries[2],f.data.entries[2]);
+    assert.equal(f.stored.entries[1].disable,true);
+    assert.deepEqual(f.stored.entries[0],f.data.entries[0]);
+});
+test('concurrent changes abort and ambiguous interrupted saves cannot be undone',async()=>{
+    const f=await fixture();
+    f.stored.entries[4].key.push('changed');
+    await assert.rejects(apply(f));
+    assert.equal(f.calls.length,0);
+    const p=await fixture();
+    const verify=p.io.verify;
+    p.io.verify=async expected=>{
+        if(p.calls.length===2) throw Error('interrupted');
+        await verify(expected);
+    };
+    await assert.rejects(apply(p));
+    assert.equal(p.batch.status,'interrupted');
+    assert.deepEqual((await restorable(p.batch,p.stored,[p.batch])).map(i=>i.uid),[1]);
+});
+test('no full-book save interface in extension',async()=>{
+    for (const path of ['host','index','workflow','analysis','decision'])
+        assert.doesNotMatch(await readFile(new URL('../'+path+'.js', import.meta.url),'utf8'),/saveWorldInfo|worldinfo\/edit/);
+});
+test('no dispatch on missing scores, cache mismatch or changed selection',async()=>{
+    for (const change of ['missing','subset','cache']) {
+        const f=await fixture();
+        if(change==='missing') delete f.rows[0].decision.scores.historicalSignificance;
+        if(change==='subset') { f.rows=f.rows.slice(1); f.items=f.items.slice(1); }
+        if(change==='cache') f.io=hostIO({context:()=>({loadWorldInfo:async()=>book(block(2))}),scope:{book:'A'},
+            read:async()=>f.data,guard(){},persist(){},progress(){}});
+        await assert.rejects(apply(f));
+        assert.equal(f.calls.length,0);
+    }
+});
+test('observed manual reactivation permanently revokes undo ownership',async()=>{
+    const { invalidateEdited }=await import('../host.js');
+    const f=await fixture();
+    f.items[0].status='verified';
+    const log={history:[f.batch],persist(){}};
+    await invalidateEdited(log,f.batch.book,f.stored);
+    f.stored.entries[1].disable=true;
+    assert.deepEqual(await restorable(f.batch,f.stored,log.history),[]);
+});
+test('cancel between UIDs keeps verified ownership and never dispatches the next UID',async()=>{
+    const f=await fixture();
+    f.io.beforeDispatch=()=>{if(f.calls.length) throw Error('cancel');};
+    await assert.rejects(apply(f),/cancel/);
+    assert.deepEqual(f.calls,[['1','true']]);
+    assert.deepEqual(f.items.map(i=>i.status),['verified','pending']);
+});
