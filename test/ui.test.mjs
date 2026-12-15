@@ -41,6 +41,7 @@ const c = {
     extensionSettings:{npcReconcile:{savedKey:'dummy'}}, chatMetadata:{characterSaverWorld:'Example'}, characters:[],
     eventSource, eventTypes:new Proxy({},{get:(_,k)=>k}),getCurrentChatId:()=> 'Chat',
     getWorldInfoNames:()=>['Example'],getRequestHeaders:()=>({}),loadWorldInfo:async()=>structuredClone(data),
+    saveSettingsDebounced(){},
     accountStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     SlashCommandParser:{commands:{setentryfield:{callback:async ({uid,field},value)=>{
         assert.ok(input.disabled && modal());

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { analyze, resolveBook, canonical } from '../analysis.js';
 import { assess, evidence, questions, connection } from '../decision.js';
 import { hostIO, observe } from '../host.js';
-import { apply, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, chatScanDecision } from '../workflow.js';
+import { apply, assessmentMark, carryDecisions, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, chatScanDecision } from '../workflow.js';
 
 const entry = (uid, content, disable = false) => ({ uid, content, disable, key: ['example'], comment: 'Entry ' + uid });
 const block = (n, fields = 'trust=high', name = 'Lena') =>
@@ -161,6 +161,24 @@ test('automatic scan uses new chat messages and resets after deletions', () => {
     assert.equal(chatScanDecision(messages(30),20,10).due,true);
     assert.equal(chatScanDecision(messages(30),30,10).due,false);
     assert.deepEqual(chatScanDecision(messages(19),30,10), {count:19,due:false,reset:true});
+});
+test('automatic scans reuse Jev decisions only for unchanged NPC groups', async () => {
+    const data = clean();
+    let calls = 0;
+    const first = analyze(data, 2);
+    await evaluate(first.groups[0], first.groups[0].candidates, config, null, () => {}, () => {},
+        async () => { calls++; return ok(); });
+    assert.equal(calls, 2);
+    const previous = { book: 'B', groups: new Map([[first.groups[0].name, await assessmentMark(first.groups[0])]]) };
+    const reused = analyze(structuredClone(data), 2);
+    assert.equal(await carryDecisions(previous, reused), 2);
+    assert.ok(reused.groups[0].candidates.every(r => eligible(r)));
+    assert.equal(await carryDecisions(null, reused), 0);
+    const grown = analyze(book(block(1), block(2), block(3), block(4), block(5)), 2);
+    assert.equal(await carryDecisions(previous, grown), 0);
+    const edited = structuredClone(data);
+    edited.entries[3].key = ['changed'];
+    assert.equal(await carryDecisions(previous, analyze(edited, 2)), 0);
 });
 test('event monitoring brackets asynchronous importer work, serializes tasks and restores controls',async()=>{
     const gate = new Gate(), events = {};

@@ -13,6 +13,29 @@ export function chatScanDecision(chat, previous, interval) {
     return { count, due: count - previous >= interval, reset: false };
 }
 
+// Automatic scans reuse Jev results while a group's profile and update entries stay unchanged.
+export const assessmentMark = async group => ({
+    mark: await hash([group.profiles, group.rows.map(r => r.entry)]),
+    candidates: group.candidates.map(r => r.entry.uid),
+    decisions: Object.fromEntries(group.candidates.filter(r => r.decision)
+        .map(r => [r.entry.uid, r.decision])),
+});
+
+export async function carryDecisions(previous, scan) {
+    let reused = 0;
+    if (!previous) return reused;
+    for (const group of scan.groups) {
+        const mark = await assessmentMark(group);
+        const old = previous.groups.get(group.name);
+        if (!old || old.mark !== mark.mark || canonical(mark.candidates) !== canonical(old.candidates)) continue;
+        for (const row of group.candidates) {
+            const decision = old.decisions[row.entry.uid];
+            if (decision) { row.decision = decision; reused++; }
+        }
+    }
+    return reused;
+}
+
 export async function evaluate(group, rows, config, signal, check, report, request) {
     const removals = ids(rows);
     for (const row of rows) {

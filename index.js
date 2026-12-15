@@ -2,7 +2,7 @@ import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
-import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
+import { apply, assessmentMark, carryDecisions, createBatch, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
 import { button, el, renderReview } from './review.js';
 
@@ -20,11 +20,18 @@ const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
 function start() {
     const c = context();
     const settings = c.extensionSettings.npcReconcile ??= {};
-    const defaults = { auto: false, paid: false, threshold: 10, interval: 10, recent: 2,
-        endpoint: 'http://127.0.0.1:8787/v1/systemone', model: 'jev-latest', timeout: 15, reviewed: {} };
+    const defaults = { auto: false, paid: false, interval: 10, recent: 2,
+        endpoint: 'http://127.0.0.1:8787/v1/systemone', model: 'jev-latest', timeout: 15 };
     for (const [k,v] of Object.entries(defaults)) settings[k] ??= v;
-    let key = settings.savedKey || '', timer, active, cached, revision = 0;
+    let key = settings.savedKey || '', timer, active, cached, assessed, lastNotice = '', revision = 0;
     const save = () => context().saveSettingsDebounced();
+    // The interval switched from lorebook blocks to chat messages; reset inherited values once.
+    if (settings.scheduling !== 2) {
+        settings.scheduling = 2;
+        settings.interval = defaults.interval;
+        settings.chatScanCounts = {};
+        save();
+    }
     const idle = () => !isGenerating() && !gate.imports && !gate.generating;
     const config = () => connection({ ...settings, key });
     const panel = el(document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings'), 'div', '', 'inline-drawer');
@@ -63,7 +70,7 @@ function start() {
     el(manager,'p','A key is required only for Jev checks. Leave it unsaved to use it in this tab only.', 'nr-help');
     const rules = el(body,'details');
     el(rules,'summary','Scan settings & automation');
-    el(rules,'p','Automatic scans follow charSaver. They never deactivate entries.', 'nr-help');
+    el(rules,'p','Automatic scans follow charSaver after every N chat messages. They never deactivate entries.', 'nr-help');
     function configured() {
         try { config(); return true; } catch { return false; }
     }
@@ -91,7 +98,7 @@ function start() {
                 input.checked = false;
             if (name === 'endpoint') clearKey();
             settings[name] = type === 'checkbox' ? input.checked : type === 'number' ? input.valueAsNumber : input.value.trim();
-            if (name === 'interval') settings.chatScanCounts = {};
+            if (name === 'endpoint' || name === 'model') { assessed = null; lastNotice = ''; }
             revision++; cached = null;
             updateSetup(); save(); defer();
         };
@@ -107,12 +114,12 @@ function start() {
     const password = field(manager, 'password', 'API key', 'password');
     password.placeholder = key ? 'Saved for this account' : 'Session only';
     password.onchange = null;
-    password.oninput = () => { key = password.value; updateSetup(); revision++; cached = null; };
+    password.oninput = () => { key = password.value; updateSetup(); revision++; cached = null; assessed = null; lastNotice = ''; };
     function clearKey() {
         key = password.value = '';
         password.placeholder = 'Session only';
         delete settings.savedKey; updateSetup();
-        revision++; cached = null; save();
+        revision++; cached = null; assessed = null; lastNotice = ''; save();
     }
     const connectionActions = el(manager,'div','','nr-actions');
     button(connectionActions, 'Save key', () => {
@@ -140,10 +147,14 @@ function start() {
         const ownSave = active?.writing && name === active.scope.book && data?.entries
             && canonical(data) === active.expected;
         if (!ownSave && name && data?.entries && context().accountStorage?.getItem('npc-reconcile-journal')) {
-            const snapshot = structuredClone(data);
-            audit = audit.then(() => invalidateEdited(journal(context()), name, snapshot)).catch(() => {
-                status.textContent = 'History check failed. Review changes manually.';
-            });
+            const log = journal(context());
+            // Skip cloning and hashing while no verified history exists for this book.
+            if (log.history.some(batch => batch.book === name && batch.items.some(item => item.status === 'verified'))) {
+                const snapshot = structuredClone(data);
+                audit = audit.then(() => invalidateEdited(log, name, snapshot)).catch(() => {
+                    status.textContent = 'History check failed. Review changes manually.';
+                });
+            }
         }
         if (!name || name === active?.scope.book) {
             if (!ownSave) active?.controller.abort();
@@ -194,15 +205,28 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
+                const fingerprint = await hash(task.data);
                 const scan = analyze(task.data, settings.recent);
-                const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
-                if (candidates && settings.paid && key) {
-                    for (const group of scan.groups) await evaluate(group, group.candidates, config(), task.controller.signal,
-                        task.check, () => { status.textContent = 'Assessing pending candidates…'; });
-                    cached = { book: scope.book, fingerprint: await hash(task.data), scan, scope };
+                // Reuse earlier Jev results for NPCs whose entries and candidate set did not change.
+                await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
+                const pending = scan.groups.filter(group => group.candidates.some(row => !row.decision));
+                if (pending.length && settings.paid && key) {
+                    for (const group of pending) await evaluate(group, group.candidates, config(), task.controller.signal,
+                        () => task.guard(), () => { status.textContent = 'Assessing pending candidates…'; });
+                    // One full verification per pass; host events abort the task on any book change.
+                    await task.check();
+                }
+                if (settings.paid && key) {
+                    assessed = { book: scope.book, groups: new Map() };
+                    for (const group of scan.groups) assessed.groups.set(group.name, await assessmentMark(group));
+                    cached = { book: scope.book, fingerprint, scan, scope };
                 }
                 task.guard();
-                if (candidates) notify(candidates + ' structural candidates. Open Scan now to review.');
+                const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
+                if (candidates && fingerprint + ':' + candidates !== lastNotice) {
+                    lastNotice = fingerprint + ':' + candidates;
+                    notify(candidates + ' structural candidates. Open Scan now to review.');
+                }
                 status.textContent = candidates ? candidates + ' pending structural candidates' : '';
             });
         } catch (error) { if (error.name !== 'AbortError') status.textContent = 'Scan unavailable. Check selection and connection.'; }

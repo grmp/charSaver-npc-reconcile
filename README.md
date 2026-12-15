@@ -1,4 +1,4 @@
-# NPC Reconcile 1.4.1
+# NPC Reconcile 1.4.2
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -29,7 +29,7 @@ The parser handles `Update Name #1`, legacy `Update #1 for Name` and appended `U
 
 Only later active values for the same NPC, counterpart and property count. Replacing trust alone leaves role necessary. Every block in an entry must qualify. Other attributes always protect the containing entry. Disabled entries are excluded. Ambiguous names, malformed blocks, tied timestamps or unsupported syntax can protect an entire NPC or, for unresolved identities, the book. A unique active original profile is mandatory for Jev.
 
-Automatic local scans and automatic paid assessments default to off. Automatic detection follows the charSaver selection. It records the current chat message count when first enabled or when a chat and lorebook combination is first encountered, then scans after every 10 additional user or assistant messages by default. System messages are excluded. The interval is configurable. Switching chats keeps separate counts. Deleting messages resets the baseline if the count falls below it. Lorebook changes invalidate assessments and cached results immediately, while automatic rescanning waits for the next interval. Scan now bypasses the interval. The two newest active blocks per NPC are protected by default. Automatic assessment requires both switches and a configured connection. It can incur paid requests at each scan. Notifications never apply changes.
+Automatic local scans and automatic paid assessments default to off. Automatic detection follows the charSaver selection. It records the current chat message count when first enabled or when a chat and lorebook combination is first encountered, then scans after every 10 additional user or assistant messages by default. System messages are excluded. The interval is configurable and counts user and assistant messages; upgrading from an earlier version resets it to 10 once. Switching chats keeps separate counts. Deleting messages resets the baseline if the count falls below it. A scan reads the lorebook once and parses it locally. It reuses earlier Jev results for every NPC whose entries and candidate set are unchanged, so an unchanged book costs no paid requests. Lorebook changes invalidate cached scan results immediately, and reused Jev results are dropped as soon as an NPC's entries change. Scan now bypasses the interval. The two newest active blocks per NPC are protected by default. Automatic assessment requires both switches and a configured connection. It verifies the lorebook once per assessment pass and can incur paid requests for changed NPCs. Notifications never apply changes and appear only when the scan result changes.
 
 ## Jev and privacy
 
