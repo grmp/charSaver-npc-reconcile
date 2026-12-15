@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Schedule automatic scans by new chat messages instead of repeated lorebook changes.
+
 ## 1.4.0
 
 - Automatically recheck shrinking Jev selections after one cost confirmation. Skip NPC selections that already passed as a set.

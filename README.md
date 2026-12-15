@@ -1,4 +1,4 @@
-# NPC Reconcile 1.4.0
+# NPC Reconcile 1.4.1
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -29,7 +29,7 @@ The parser handles `Update Name #1`, legacy `Update #1 for Name` and appended `U
 
 Only later active values for the same NPC, counterpart and property count. Replacing trust alone leaves role necessary. Every block in an entry must qualify. Other attributes always protect the containing entry. Disabled entries are excluded. Ambiguous names, malformed blocks, tied timestamps or unsupported syntax can protect an entire NPC or, for unresolved identities, the book. A unique active original profile is mandatory for Jev.
 
-Automatic local scans and automatic paid assessments default to off. Automatic detection follows the charSaver selection only, waits for quiet after host events, and starts above 10 active blocks per NPC. The next review occurs after 10 additional blocks or a change to previously reviewed evidence. The two newest active blocks per NPC are protected by default. Local background checks leave input available. Automatic assessment requires both switches and a configured connection. It can incur repeated charges on evidence changes. Results are held in memory and invalidated by context or source changes. Notifications never apply changes.
+Automatic local scans and automatic paid assessments default to off. Automatic detection follows the charSaver selection. It records the current chat message count when first enabled or when a chat and lorebook combination is first encountered, then scans after every 10 additional user or assistant messages by default. System messages are excluded. The interval is configurable. Switching chats keeps separate counts. Deleting messages resets the baseline if the count falls below it. Lorebook changes invalidate assessments and cached results immediately, while automatic rescanning waits for the next interval. Scan now bypasses the interval. The two newest active blocks per NPC are protected by default. Automatic assessment requires both switches and a configured connection. It can incur paid requests at each scan. Notifications never apply changes.
 
 ## Jev and privacy
 

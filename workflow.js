@@ -7,27 +7,10 @@ export function ensure(ok, message = 'Evidence changed. Scan and assess again.')
     if (!ok) throw Error(message);
 }
 
-export async function schedule(group, previous, settings) {
-    const entries = Object.fromEntries(await Promise.all(group.rows.map(async r => {
-        const { content, ...metadata } = r.entry;
-        return [r.entry.uid, { metadata: await hash(metadata), length: content.length, hash: await hash(content) }];
-    })));
-    const profile = await hash(group.profiles);
-    const count = group.blocks.length;
-    let changed = previous && (previous.profile !== profile || previous.problem !== group.problem);
-    // A pure append advances the interval. Any modification of the original prefix invalidates review.
-    for (const [id, old] of Object.entries(previous?.entries || {})) {
-        const current = entries[id];
-        if (old.metadata !== current?.metadata) { changed = true; break; }
-        if (old.hash === current.hash) continue;
-        const row = group.rows.find(r => String(r.entry.uid) === id);
-        if (count <= previous.count || old.hash !== await hash(row.entry.content.slice(0,old.length))) {
-            changed = true; break;
-        }
-    }
-    const due = previous ? changed || count >= previous.count + settings.interval
-        : count > settings.threshold;
-    return { due, snapshot: { profile, entries, count, problem: group.problem } };
+export function chatScanDecision(chat, previous, interval) {
+    const count = chat.filter(message => !message.is_system).length;
+    if (!Number.isSafeInteger(previous) || count < previous) return { count, due: false, reset: true };
+    return { count, due: count - previous >= interval, reset: false };
 }
 
 export async function evaluate(group, rows, config, signal, check, report, request) {

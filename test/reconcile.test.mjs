@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { analyze, resolveBook, canonical } from '../analysis.js';
 import { assess, evidence, questions, connection } from '../decision.js';
 import { hostIO, observe } from '../host.js';
-import { apply, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, schedule } from '../workflow.js';
+import { apply, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, chatScanDecision } from '../workflow.js';
 
 const entry = (uid, content, disable = false) => ({ uid, content, disable, key: ['example'], comment: 'Entry ' + uid });
 const block = (n, fields = 'trust=high', name = 'Lena') =>
@@ -153,21 +153,14 @@ test('changed chat or source while Jev runs invalidates assessment', async()=>{
     await assert.rejects(evaluate(g,g.candidates,config,null,()=>assert.ok(valid),()=>{},async()=>{valid=false;return answer();}));
     assert.ok(g.candidates.every(r=>!eligible(r)));
 });
-test('threshold, interval, append and change detection',async()=>{
-    const settings = {threshold:3,interval:2};
-    const data = clean();
-    assert.equal((await schedule(group(data),null,{...settings,threshold:4})).due,false);
-    const {snapshot,due} = await schedule(group(data),null,settings);
-    assert.equal(due,true);
-    const run = async()=> (await schedule(group(data),snapshot,settings)).due;
-    assert.equal(await run(),false);
-    data.entries[4].content += block(5);
-    assert.equal(await run(),false);
-    data.entries[4].content += block(6);
-    assert.equal(await run(),true);
-    data.entries[4].content = block(4);
-    data.entries[1].disable = true;
-    assert.equal(await run(),true);
+test('automatic scan uses new chat messages and resets after deletions', () => {
+    const messages = count => Array.from({length:count}, (_,i) => ({is_user:i%2===0}));
+    assert.deepEqual(chatScanDecision(messages(20), undefined, 10), {count:20,due:false,reset:true});
+    assert.equal(chatScanDecision(messages(29),20,10).due,false);
+    assert.equal(chatScanDecision([...messages(29),{is_system:true}],20,10).due,false);
+    assert.equal(chatScanDecision(messages(30),20,10).due,true);
+    assert.equal(chatScanDecision(messages(30),30,10).due,false);
+    assert.deepEqual(chatScanDecision(messages(19),30,10), {count:19,due:false,reset:true});
 });
 test('event monitoring brackets asynchronous importer work, serializes tasks and restores controls',async()=>{
     const gate = new Gate(), events = {};

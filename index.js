@@ -2,7 +2,7 @@ import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
-import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, restorable, schedule, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
+import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
 import { button, el, renderReview } from './review.js';
 
@@ -91,15 +91,14 @@ function start() {
                 input.checked = false;
             if (name === 'endpoint') clearKey();
             settings[name] = type === 'checkbox' ? input.checked : type === 'number' ? input.valueAsNumber : input.value.trim();
-            if (['recent','threshold','interval'].includes(name)) settings.reviewed = {};
+            if (name === 'interval') settings.chatScanCounts = {};
             revision++; cached = null;
             updateSetup(); save(); defer();
         };
         return input;
     }
     field(rules, 'auto', 'Automatic local scans (charSaver selection)', 'checkbox');
-    field(rules, 'threshold', 'Scan above active blocks', 'number', 0);
-    field(rules, 'interval', 'Additional blocks', 'number');
+    field(rules, 'interval', 'Chat messages between scans', 'number');
     field(rules, 'recent', 'Protect newest blocks', 'number', 0);
     field(rules, 'paid', 'Allow automatic paid assessments', 'checkbox');
     field(manager, 'endpoint', 'Endpoint', 'url');
@@ -175,31 +174,36 @@ function start() {
         if (!settings.auto) return;
         if (gate.busy || !idle()) return defer();
         const scope = target(context());
-        if (!scope.book) return;
+        const chat = context().chat;
+        if (!scope.book || !scope.chat || !Array.isArray(chat)) return;
+        const id = await hash([scope.chat, scope.card, scope.group, scope.book]);
+        if (canonical(scope) !== canonical(target(context())) || chat !== context().chat || !settings.auto) return;
+        const counts = settings.chatScanCounts ??= {};
+        const { count, due, reset } = chatScanDecision(chat, counts[id], settings.interval);
+        if (reset) {
+            counts[id] = count;
+            save();
+            return;
+        }
+        if (!due) return;
+        // Record the attempt so repeated host events do not retry an expensive scan immediately.
+        counts[id] = count;
+        save();
         try {
             await gate.run(async () => {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
                 const scan = analyze(task.data, settings.recent);
-                const due = [], next = {}, bookId = await hash(scope.book);
-                const previous = settings.reviewed[bookId] || {};
-                for (const group of scan.groups) {
-                    const id = await hash(group.name);
-                    const { due: run, snapshot } = await schedule(group, previous[id], settings);
-                    if (run) { due.push(group); next[id] = snapshot; }
-                    else if (previous[id]) next[id] = previous[id];
-                }
-                const count = due.reduce((n,g) => n + g.candidates.length, 0);
-                if (count && settings.paid && key) {
-                    for (const g of due) await evaluate(g, g.candidates, config(), task.controller.signal,
+                const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
+                if (candidates && settings.paid && key) {
+                    for (const group of scan.groups) await evaluate(group, group.candidates, config(), task.controller.signal,
                         task.check, () => { status.textContent = 'Assessing pending candidates…'; });
                     cached = { book: scope.book, fingerprint: await hash(task.data), scan, scope };
                 }
                 task.guard();
-                if (canonical(previous) !== canonical(next)) { settings.reviewed[bookId] = next; save(); }
-                if (count) notify(count + ' structural candidates. Open Scan now to review.');
-                status.textContent = count ? count + ' pending structural candidates' : '';
+                if (candidates) notify(candidates + ' structural candidates. Open Scan now to review.');
+                status.textContent = candidates ? candidates + ' pending structural candidates' : '';
             });
         } catch (error) { if (error.name !== 'AbortError') status.textContent = 'Scan unavailable. Check selection and connection.'; }
         finally { active = null; }
