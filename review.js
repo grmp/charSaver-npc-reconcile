@@ -1,3 +1,4 @@
+import { scoreFailures } from './decision.js';
 import { eligible, needsAssessment } from './workflow.js';
 
 export function el(parent, tag, text = '', cls = '') {
@@ -16,8 +17,8 @@ export function button(parent, label, action, cls = '') {
 
 const states = { ready: 'Eligible', pending: 'Needs Jev', protected: 'Protected', all: 'All entries' };
 const reasons = {
-    fullySuperseded: 'Jev could not verify that all facts were replaced',
-    uniqueInformation: 'May contain unique information',
+    fullySuperseded: 'Jev could not confirm full replacement',
+    uniqueInformation: 'May contain unique lasting information',
     historicalSignificance: 'May document a turning point',
     relationshipDevelopment: 'May explain how the relationship developed',
     unresolvedConsequences: 'May contain an unresolved commitment or conflict',
@@ -31,6 +32,28 @@ const scoreNames = {
     historicalSignificance: 'Historical significance', relationshipDevelopment: 'Relationship development',
     unresolvedConsequences: 'Unresolved consequences', continuityRisk: 'Continuity risk',
 };
+
+export function protectionReasons(group, row) {
+    const lines = (row.reasons || [row.reason]).filter(Boolean).map(reason => reasons[reason] || reason);
+    if (row.name && group.profiles.length !== 1) lines.push('Missing or ambiguous profile');
+    const d = row.decision;
+    if (!d) return lines;
+    if (d.reason && !Object.hasOwn(scoreNames, d.reason) && d.reason !== 'Incomplete or invalid response') {
+        lines.push(d.reason);
+        if (!Object.keys(d.scores || {}).length) return lines;
+    }
+    for (const { name, p, invalid } of scoreFailures(d.scores)) {
+        if (invalid) {
+            lines.push(scoreNames[name] + ' · Missing or invalid score');
+            continue;
+        }
+        const minimum = name === 'fullySuperseded';
+        const rounded = Number((p * 100).toFixed(2));
+        const value = rounded === (minimum ? 90 : 10) ? (minimum ? '<90' : '>10') : rounded;
+        lines.push(reasons[name] + ' · ' + value + '% (required ' + (minimum ? '≥90%' : '≤10%') + ')');
+    }
+    return lines;
+}
 
 export function classify(group, row) {
     if (row.reason || group.profiles.length !== 1) return 'protected';
@@ -117,9 +140,11 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 const info = el(summary, 'div');
                 const stamp = row.blocks.map(b=>b.timestamp).filter(Boolean).join(', ');
                 el(info, 'b', 'UID ' + row.entry.uid + (stamp ? ' · ' + stamp.replaceAll('T',' ') : ''));
-                const reason = row.reason || row.decision?.reason || (group.profiles.length !== 1 ? 'Missing or ambiguous profile' : '');
-                el(info, 'div', state === 'protected' ? reasons[reason] || reason || 'Incomplete Jev assessment'
-                    : state === 'ready' ? 'All facts replaced · Passed Jev checks'
+                if (state === 'protected') {
+                    const lines = protectionReasons(group, row);
+                    if (!lines.length) lines.push('Incomplete Jev assessment');
+                    for (const line of lines) el(info, 'div', '• ' + line, 'nr-reason');
+                } else el(info, 'div', state === 'ready' ? 'All facts replaced · Passed Jev checks'
                     : 'Later updates replace all relationship values', 'nr-reason');
                 el(summary, 'span', '~' + row.tokens + ' tokens', 'nr-tokens');
                 evidence(details, row, usage);

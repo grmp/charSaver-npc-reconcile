@@ -1,4 +1,4 @@
-# NPC Reconcile 1.2.0
+# NPC Reconcile 1.3.0
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -42,6 +42,8 @@ Each candidate request includes the NPC's original profile, replacement evidence
 Jev compares the full timeline with the profile plus only the `retain` blocks. All `candidate` blocks share the current `candidateUid`. They and all `proposed_removal` blocks are omitted together in the comparison. The same rules apply when checking a changed selection.
 
 The texts may themselves contain private references. Use a provider you trust, with sufficient context and no silent truncation. No chat history, other NPC profiles or unrelated entries are included. Content is treated as untrusted evidence. Requests are sequential. A subset may require a second paid pass. Provider input/output tokens, when returned, appear separately from savings estimates and elapsed milliseconds.
+
+Jev distinguishes obsolete relationship states from durable facts, milestones and unresolved commitments. A distinct historical value alone does not establish a loss. Protected rows list all detected local reasons and failed judgments, including the score and required threshold. These descriptions explain the rules, not a model-generated rationale. Expand the row for unrounded probabilities.
 
 The initial, **uncalibrated** thresholds require fullySuperseded ≥ 0.90 and uniqueInformation, historicalSignificance, relationshipDevelopment, unresolvedConsequences and continuityRisk each ≤ 0.10. Scores must be complete, numeric, finite and in range before comparison. Missing data, timeouts and uncertain results protect the entry. A model can still make mistakes. Read the evidence before confirming.
 

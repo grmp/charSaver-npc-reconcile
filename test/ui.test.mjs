@@ -136,7 +136,7 @@ test('missing connection explains setup, pending and protected rows have no chec
     assert.deepEqual(ui.choices,['setup']);
     ui.tab('Protected').onclick();
     assert.equal(ui.main.tree.filter(e=>e.tag==='details').length,1);
-    assert.ok(ui.main.tree.some(e=>e.textContent==='Inside the protected recent window'));
+    assert.ok(ui.main.tree.some(e=>e.textContent.includes('Inside the protected recent window')));
     assert.equal(ui.action('Deactivate selected').hidden,true);
 });
 test('filters preserve explicit selection, distinguish subset checks and explain historical risk',()=>{
@@ -153,7 +153,7 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.action('Reassess with Jev').hidden,true);
     ui.tab('Protected').onclick();
     assert.equal(ui.boxes().length,0);
-    assert.ok(ui.main.tree.some(e=>e.textContent==='May document a turning point'));
+    assert.ok(ui.main.tree.some(e=>e.textContent.includes('May document a turning point')));
     ui.tab('Eligible').onclick();
     assert.equal(ui.boxes()[0].checked,true);
     a.decision.removals=[1];
@@ -161,4 +161,26 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.action('Deactivate selected').disabled,false);
     ui.action('Clear selection').onclick();
     assert.equal(ui.action('Deactivate selected').disabled,true);
+});
+
+test('collapsed rows list every failed Jev threshold and concurrent local protections',()=>{
+    const ui = reviewFixture();
+    const [row] = ui.scan.groups[0].candidates;
+    row.decision = {reason:'fullySuperseded',scores:{
+        fullySuperseded:.8184,uniqueInformation:.3349,historicalSignificance:.0235,
+        relationshipDevelopment:.1207,unresolvedConsequences:.0492,continuityRisk:.0246,
+    }};
+    ui.render();
+    const summaries = ui.main.tree.filter(e=>e.tag==='summary');
+    const lines = node => node.tree.filter(e=>e.className==='nr-reason').map(e=>e.textContent);
+    assert.equal(lines(summaries[0]).length,3);
+    assert.match(lines(summaries[0]).join(' '),/81.84%.*≥90%.*33.49%.*≤10%.*12.07%.*≤10%/);
+    assert.match(lines(summaries.at(-1)).join(' '),/recent window.*current relationship value/);
+    row.decision.scores = {fullySuperseded:.89999999, uniqueInformation:.10000001};
+    ui.render();
+    const failed = lines(ui.main.tree.find(e=>e.tag==='summary'));
+    assert.equal(failed.length,6);
+    assert.match(failed[0],/<90%/);
+    assert.match(failed[1],/>10%/);
+    assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
 });

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+- Clarified the six Jev questions to distinguish obsolete states from lasting information without changing thresholds.
+- Show all detected protection reasons and failed score thresholds in each review row.
+
 ## 1.2.0
 
 - Send one chronological timeline per Jev assessment, preserving the original XML and UID of each active block.

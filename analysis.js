@@ -113,8 +113,10 @@ export function analyze(data, recent = 2) {
         const time = b => Date.parse(b.timestamp + 'Z');
         g.blocks.sort((a,b) => time(b) - time(a));
         const tied = g.blocks.some((b,i) => i && time(b) === time(g.blocks[i-1]));
-        g.problem = invalid.length ? 'Unresolved update identity in this book'
-            : g.blocks.find(b => b.error)?.error || (tied ? 'Conflicting timestamps' : '');
+        const problems = new Set(g.blocks.map(b => b.error).filter(Boolean));
+        if (invalid.length) problems.add('Unresolved update identity in this book');
+        if (tied) problems.add('Conflicting timestamps');
+        g.problem = [...problems].join(' · ');
         const protectedIds = new Set(g.blocks.slice(0, recent).map(b => b.uid));
         for (const b of g.blocks) for (const [key, fact] of b.facts) {
             if (!latest.has(key)) latest.set(key, { ...fact, uid: b.uid, timestamp: b.timestamp });
@@ -122,14 +124,17 @@ export function analyze(data, recent = 2) {
         g.current = [...latest.values()];
         for (const r of g.rows) {
             const uid = r.entry.uid;
-            r.reason = g.problem || (protectedIds.has(uid) ? 'Recent update'
-                : r.blocks.some(b => b.other) ? 'Other attributes' : '');
+            const reasons = new Set(problems);
+            if (protectedIds.has(uid)) reasons.add('Recent update');
+            if (r.blocks.some(b => b.other)) reasons.add('Other attributes');
             for (const b of r.blocks) for (const [key, fact] of b.facts) {
                 const to = latest.get(key);
-                if (to.uid === uid || time(to) <= time(b)) r.reason ||= 'Current information';
+                if (to.uid === uid || time(to) <= time(b)) reasons.add('Current information');
                 else r.replacements.push({ from: { ...fact, timestamp: b.timestamp }, to });
             }
-            if (!r.replacements.length) r.reason ||= 'No replacement evidence';
+            if (!r.replacements.length && !reasons.size) reasons.add('No replacement evidence');
+            r.reasons = [...reasons];
+            r.reason = r.reasons[0] || '';
         }
         g.candidates = g.rows.filter(r => !r.reason);
     }
