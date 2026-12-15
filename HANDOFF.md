@@ -3,7 +3,7 @@
 ## Components
 
 - `analysis.js` resolves scope, parses active entries and maps each property to its latest surviving witness.
-- `decision.js` isolates the six System One judgments, transport and response validation.
+- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first Jev timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads.
 - `workflow.js` owns scheduling, combined assessment, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.

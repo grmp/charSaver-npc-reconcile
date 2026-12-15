@@ -92,14 +92,56 @@ test('failed connections and timeouts protect candidates', async () => {
         assert.doesNotMatch(JSON.stringify(d),/dummy-key/);
     }
 });
+test('Jev receives each active XML block once in story order across interleaved UIDs', async () => {
+    const early = block(1,'trust=low').replaceAll('\n','\r\n');
+    const middle = block(1,'trust=growing').replace('10:01','10:01:30');
+    const late = block(3,'trust=high');
+    const current = block(4,'trust=stable');
+    const g = group(book(entry(1,current), entry(7,middle), entry(42,late+'\n'+early),
+        entry(43,block(2,'trust=disabled'),true), entry(44,block(5,'trust=unrelated','Other'))));
+    const requests = [];
+    const capture = async (_,opts) => { requests.push(JSON.parse(opts.body)); return answer(); };
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},capture);
+    await evaluate(g,g.candidates.filter(r=>r.entry.uid===42),config,null,()=>{},()=>{},capture);
+    assert.equal(requests.length,3);
+    for (const {state,questions} of requests) {
+        assert.deepEqual(state.timeline.map(b=>b.uid),[42,7,42,1]);
+        assert.deepEqual(state.timeline.map(b=>b.content),[early,middle,late,current]);
+        assert.deepEqual(state.timeline.map(b=>b.timestamp),['10:01','10:01:30','10:03','10:04'].map(t=>'2025-07-12T'+t));
+        assert.equal(JSON.stringify(state).match(/<npc_update /g).length,4);
+        assert.doesNotMatch(JSON.stringify(state), /disabled|unrelated/);
+        for (const q of Object.values(questions)) {
+            assert.match(q.instructions,/oldest to newest/);
+            assert.match(q.instructions,/candidateUid/);
+            assert.match(q.instructions,/proposed_removal/);
+        }
+    }
+    assert.deepEqual(requests[1].state.timeline.map(b=>b.status),['candidate','proposed_removal','candidate','retain']);
+    assert.deepEqual(requests[2].state.timeline.map(b=>b.status),['candidate','retain','candidate','retain']);
+    assert.equal(g.blocks[0].content,current);
+});
+test('invalid or tied story times prevent any Jev request', async () => {
+    for (const bad of [block(1).replace('10:01','10:01:00'),block(2).replace('07-12','02-30')]) {
+        const g = group(book(block(1),bad,block(3)));
+        let calls = 0;
+        await evaluate(g,g.candidates,config,null,()=>{},()=>{},async()=>{ calls++; return answer(); });
+        assert.equal(calls,0);
+        assert.equal(evidence(g,g.rows[0],[1]),null);
+    }
+});
 test('combined removals exclude each other from retained evidence, changed set requires reassessment', async () => {
     const g = group(clean(),2);
+    const states = [];
     await evaluate(g,g.candidates,config,null,()=>{},()=>{},async(_,opts)=>{
-        const {state} = JSON.parse(opts.body);
-        assert.deepEqual(state.retained.map(r=>r.uid),[3,4]);
-        assert.equal(state.proposedRemovals.length,2);
+        states.push(JSON.parse(opts.body).state);
         return answer({uniqueInformation:{type:'noul',noul:.7}});
     });
+    assert.deepEqual(states.map(s=>s.candidateUid),[1,2]);
+    for (const state of states) {
+        assert.deepEqual(state.timeline.filter(b=>b.status==='retain').map(b=>b.uid),[3,4]);
+        assert.deepEqual(state.timeline.filter(b=>b.status==='candidate').map(b=>b.uid),[state.candidateUid]);
+        assert.equal(state.timeline.filter(b=>b.status==='proposed_removal').length,1);
+    }
     assert.ok(g.candidates.every(r=>!eligible(r)));
     await evaluate(g,g.candidates,config,null,()=>{},()=>{},ok);
     assert.equal(needsAssessment(g.candidates),false);

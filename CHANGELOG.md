@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- Send one chronological timeline per Jev assessment, preserving the original XML and UID of each active block.
+- Updated all six judgments to compare the full history with the retained history after combined removal.
+
 ## 1.1.0
 
 - Added Director-style settings, a guided review and filterable eligibility counts.

@@ -1,4 +1,4 @@
-# NPC Reconcile 1.1.0
+# NPC Reconcile 1.2.0
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -37,7 +37,11 @@ Default connection: loopback bridge `http://127.0.0.1:8787/v1/systemone`, model 
 
 Keys stay in memory by default. **Save key** explicitly stores a key in account extension settings, readable by other extensions and potentially present in backups. **Clear key** removes this tab's key and requests removal from account settings. Reload other tabs. Changing endpoints clears the key. Credentials are never read from Director or charSaver.
 
-Each assessment sends the affected NPC's original profile, active update contents, proposed removal and retained sets, replacement evidence and surviving relationships. Those texts may themselves contain private references. Use a provider you trust, with sufficient context and no silent truncation. No chat history, other NPC profiles or unrelated entries are included. Content is treated as untrusted evidence. Requests are sequential. A subset may require a second paid pass. Provider input/output tokens, when returned, appear separately from savings estimates and elapsed milliseconds.
+Each candidate request includes the NPC's original profile, replacement evidence, surviving relationships and a single timeline of all active updates for that NPC. Each original XML block appears once, oldest to newest by in-story timestamp. Appended blocks keep their entry UID even when updates from other entries fall between them.
+
+Jev compares the full timeline with the profile plus only the `retain` blocks. All `candidate` blocks share the current `candidateUid`. They and all `proposed_removal` blocks are omitted together in the comparison. The same rules apply when checking a changed selection.
+
+The texts may themselves contain private references. Use a provider you trust, with sufficient context and no silent truncation. No chat history, other NPC profiles or unrelated entries are included. Content is treated as untrusted evidence. Requests are sequential. A subset may require a second paid pass. Provider input/output tokens, when returned, appear separately from savings estimates and elapsed milliseconds.
 
 The initial, **uncalibrated** thresholds require fullySuperseded ≥ 0.90 and uniqueInformation, historicalSignificance, relationshipDevelopment, unresolvedConsequences and continuityRisk each ≤ 0.10. Scores must be complete, numeric, finite and in range before comparison. Missing data, timeouts and uncertain results protect the entry. A model can still make mistakes. Read the evidence before confirming.
 

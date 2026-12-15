@@ -91,8 +91,8 @@ export function analyze(data, recent = 2) {
         }
         if (!/<\/?npc_update\b/i.test(text) && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(entry.comment || '')) continue;
         const blocks = [];
-        const remainder = text.replace(/<npc_update(\s[^>]*)>([\s\S]*?)<\/npc_update>/g, (_, h, b) => {
-            blocks.push(parseBlock(h, b));
+        const remainder = text.replace(/<npc_update(\s[^>]*)>([\s\S]*?)<\/npc_update>/g, (content, h, b) => {
+            blocks.push({ ...parseBlock(h, b), content });
             return '';
         });
         const name = blocks[0]?.name;

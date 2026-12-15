@@ -68,7 +68,7 @@ test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and
         fetch:async(url,params)=>{
             if(url==='/api/worldinfo/get') return {ok:true,json:async()=>structuredClone(data)};
             assert.ok(input.disabled && modal());
-            assert.equal(JSON.parse(params.body).state.candidate.uid,1);
+            assert.equal(JSON.parse(params.body).state.candidateUid,1);
             return {ok:true,json:async()=>({answers:Object.fromEntries(Object.keys(questions).map(k=>
                 [k,{type:'noul',noul:k==='fullySuperseded'?1:0}]))})};
         },
