@@ -340,14 +340,24 @@ function start() {
                 + ' paid requests. The maximum across all rounds is ' + limit
                 + '. Entries that fail a check are removed from the selection. Deactivation requires separate confirmation.')) return;
             step(1);
-            progress.hidden = true;
-            let requests = 0;
+            progress.hidden = false;
+            let requests = 0, completed = 0, total = 0, startedInRound = 0;
             const rounds = await settleSelection(scan.groups, selected, (group, rows, round) =>
                 evaluate(group, rows, profile, signal, task.check, row => {
+                    if (startedInRound) progress.value = ++completed;
+                    startedInRound++;
                     requests++;
-                    label.textContent = 'Automatic Jev check · Round ' + round + ' · Check ' + requests
+                    label.textContent = 'Automatic Jev check · Round ' + round + ' · '
+                        + (completed + 1) + ' of ' + total + ' · ' + requests + ' requests started'
                         + ' · ' + row.name + ' · UID ' + row.entry.uid;
-                }));
+                }), (round, count) => {
+                    completed = 0;
+                    startedInRound = 0;
+                    total = count;
+                    progress.max = count;
+                    progress.value = 0;
+                });
+            progress.value = total;
             notice = 'Automatic Jev checks finished · ' + rounds + ' rounds · ' + selected.size
                 + ' entries ready for confirmation.';
             if (!selected.size) notice = 'Automatic Jev checks finished. No selected entries passed.';

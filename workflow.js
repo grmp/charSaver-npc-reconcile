@@ -59,10 +59,11 @@ export function selectionRequestLimit(sets) {
     return sets.reduce((total, [, rows]) => total + rows.length * (rows.length + 1) / 2, 0);
 }
 
-export async function settleSelection(groups, selected, checkGroup) {
+export async function settleSelection(groups, selected, checkGroup, startRound = () => {}) {
     let round = 0;
     for (let sets = selectionSets(groups, selected); sets.length; sets = selectionSets(groups, selected)) {
         round++;
+        startRound(round, sets.reduce((total, [, rows]) => total + rows.length, 0));
         for (const [group, rows] of sets) {
             await checkGroup(group, rows, round);
             for (const row of rows) {
