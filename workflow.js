@@ -49,6 +49,32 @@ export function needsAssessment(rows) {
     return rows.some(r => !eligible(r) || canonical(r.decision.removals) !== set);
 }
 
+export function selectionSets(groups, selected) {
+    return groups.map(group => [group, group.candidates.filter(row => selected.has(row))])
+        .filter(([, rows]) => needsAssessment(rows));
+}
+
+export function selectionRequestLimit(sets) {
+    // A group with failures loses at least one entry before the next round.
+    return sets.reduce((total, [, rows]) => total + rows.length * (rows.length + 1) / 2, 0);
+}
+
+export async function settleSelection(groups, selected, checkGroup) {
+    let round = 0;
+    for (let sets = selectionSets(groups, selected); sets.length; sets = selectionSets(groups, selected)) {
+        round++;
+        for (const [group, rows] of sets) {
+            await checkGroup(group, rows, round);
+            for (const row of rows) {
+                if (!eligible(row)) selected.delete(row);
+            }
+            const remaining = rows.filter(row => selected.has(row));
+            ensure(remaining.length < rows.length || !needsAssessment(remaining), 'Jev did not finish checking this selection.');
+        }
+    }
+    return round;
+}
+
 // The journal records intent before dispatch. A lost acknowledgement cannot prove ownership.
 export async function createBatch(scope, rows) {
     return { id: crypto.randomUUID(), time: new Date().toISOString(), book: scope.book,

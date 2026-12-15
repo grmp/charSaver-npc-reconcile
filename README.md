@@ -1,4 +1,4 @@
-# NPC Reconcile 1.3.0
+# NPC Reconcile 1.4.0
 
 A standalone, build-free SillyTavern extension for reviewing obsolete relationship updates. It never creates NPCs, rewrites text, deletes entries or automatically changes activation.
 
@@ -14,7 +14,7 @@ The integration targets the SillyTavern release APIs inspected during developmen
 2. Choose **Scan now** to bypass thresholds. The task waits for generation and importer events to finish, locks chat controls and opens a modal. No story message is sent. **Close / cancel** or Escape ends review. A dispatched field operation must finish verification before the lock can be released.
 3. Use the count tiles to filter **Eligible** (mint, selectable), **Needs Jev** (amber, waiting for assessment), **Protected** (coral, reason shown) or **All entries**. Expand a row to compare each old value with its surviving replacement, UID and timestamp. Counts refer to entries, which can contain several update blocks. Input savings use approximately one token per four characters of update text. Actual savings depend on activation, model and tokenizer.
 4. If needed, use **Set up Jev** to return to the connection settings, enter your key and scan again. Choose **Assess with Jev**. Confirm the maximum number of paid requests. Protected entries cannot be selected. All boxes start unchecked. Select eligible entries individually or use **Select eligible**.
-5. If the proposed set for an NPC changed, choose **Check selection with Jev**. Only approved choices remain checked. Review the selection and estimated savings, then choose **Deactivate selected**. A separate final confirmation lists the book, UIDs, NPC count and savings. Avoid other editors, tabs and writing extensions while applying changes.
+5. If the proposed set for an NPC changed, choose **Auto-check selection with Jev**. Approve the paid request limit once. The extension rechecks only NPCs whose selected set still needs approval and drops entries that fail or receive an unusable response. A smaller set is checked again automatically until the exact remaining set passes or no entries remain. Close the task to cancel. Review the selection and estimated savings, then choose **Deactivate selected**. A separate final confirmation lists the book, UIDs, NPC count and savings. Avoid other editors, tabs and writing extensions while applying changes.
 
 ## Rules and scheduling
 

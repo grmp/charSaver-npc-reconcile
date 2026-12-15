@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Automatically recheck shrinking Jev selections after one cost confirmation. Skip NPC selections that already passed as a set.
+
 ## 1.3.0
 
 - Clarified the six Jev questions to distinguish obsolete states from lasting information without changing thresholds.

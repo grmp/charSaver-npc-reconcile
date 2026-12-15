@@ -111,6 +111,7 @@ test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and
 
 import { renderReview } from '../review.js';
 import { analyze } from '../analysis.js';
+import { needsAssessment, selectionRequestLimit, selectionSets, settleSelection } from '../workflow.js';
 
 function reviewFixture(configured = true) {
     const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
@@ -149,7 +150,7 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.boxes().length,1);
     assert.equal(ui.boxes()[0].checked,false);
     ui.action('Select eligible').onclick();
-    assert.equal(ui.action('Check selection with Jev').disabled,false);
+    assert.equal(ui.action('Auto-check selection with Jev').disabled,false);
     assert.equal(ui.action('Reassess with Jev').hidden,true);
     ui.tab('Protected').onclick();
     assert.equal(ui.boxes().length,0);
@@ -183,4 +184,30 @@ test('collapsed rows list every failed Jev threshold and concurrent local protec
     assert.match(failed[0],/<90%/);
     assert.match(failed[1],/>10%/);
     assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
+});
+
+test('automatic Jev checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{
+    const ui = reviewFixture();
+    const [a,b] = ui.scan.groups[0].candidates;
+    const c = {...b,entry:{...b.entry,uid:7}};
+    const groups = [{candidates:[a,b]},{candidates:[c]}];
+    const scores = Object.fromEntries(Object.keys(questions).map(k=>[k,k==='fullySuperseded'?1:0]));
+    for (const row of [a,b,c]) {
+        ui.selected.add(row);
+        row.decision={scores,removals:[1,2,7]};
+    }
+    const calls = [];
+    assert.equal(selectionRequestLimit(selectionSets(groups,ui.selected)),4);
+    const rounds = await settleSelection(groups,ui.selected,async (_,rows,round)=>{
+        const ids = rows.map(r=>r.entry.uid);
+        calls.push([round,ids]);
+        for (const row of rows) row.decision={scores,removals:ids};
+        if (rows.includes(b)) b.decision={reason:'Connection or response failure',removals:ids};
+    });
+    assert.equal(rounds,2);
+    assert.deepEqual(calls,[[1,[1,2]],[1,[7]],[2,[1]]]);
+    assert.deepEqual([...ui.selected],[a,c]);
+    assert.equal(needsAssessment([a]),false);
+    assert.equal(needsAssessment([c]),false);
+    assert.equal(selectionSets(groups,ui.selected).length,0);
 });

@@ -2,9 +2,9 @@ import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
-import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, restorable, schedule } from './workflow.js';
+import { apply, createBatch, eligible, ensure, evaluate, Gate, lockChat, restorable, schedule, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
-import { button, el, renderReview, selectionSets } from './review.js';
+import { button, el, renderReview } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -332,6 +332,26 @@ function start() {
             });
             return true;
         }
+        async function assessSelection(sets) {
+            const limit = selectionRequestLimit(sets);
+            const first = sets.reduce((n, [, rows]) => n + rows.length, 0);
+            const profile = config();
+            if (!confirm('Start automatic Jev checks for this selection? The first round sends up to ' + first
+                + ' paid requests. The maximum across all rounds is ' + limit
+                + '. Entries that fail a check are removed from the selection. Deactivation requires separate confirmation.')) return;
+            step(1);
+            progress.hidden = true;
+            let requests = 0;
+            const rounds = await settleSelection(scan.groups, selected, (group, rows, round) =>
+                evaluate(group, rows, profile, signal, task.check, row => {
+                    requests++;
+                    label.textContent = 'Automatic Jev check · Round ' + round + ' · Check ' + requests
+                        + ' · ' + row.name + ' · UID ' + row.entry.uid;
+                }));
+            notice = 'Automatic Jev checks finished · ' + rounds + ' rounds · ' + selected.size
+                + ' entries ready for confirmation.';
+            if (!selected.size) notice = 'Automatic Jev checks finished. No selected entries passed.';
+        }
         while (!signal.aborted) {
             task.guard();
             const choice = await action();
@@ -356,10 +376,7 @@ function start() {
                     if (!rows.length) { notify('Select eligible entries first.'); continue; }
                     const sets = selectionSets(scan.groups, selected);
                     if (sets.length) {
-                        if (!await assessGroups(sets)) continue;
-                        for (const row of rows) if (!eligible(row)) selected.delete(row);
-                        notice = selected.size ? 'Selection checked. Review the remaining choices before confirming.'
-                            : 'Jev protected the entire selection. No changes were made.';
+                        await assessSelection(sets);
                         continue;
                     }
                 }

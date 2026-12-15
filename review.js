@@ -1,5 +1,5 @@
 import { scoreFailures } from './decision.js';
-import { eligible, needsAssessment } from './workflow.js';
+import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 
 export function el(parent, tag, text = '', cls = '') {
     const node = document.createElement(tag);
@@ -59,11 +59,6 @@ export function classify(group, row) {
     if (row.reason || group.profiles.length !== 1) return 'protected';
     if (!row.decision) return 'pending';
     return eligible(row) ? 'ready' : 'protected';
-}
-
-export function selectionSets(groups, selected) {
-    return groups.map(g => [g, g.candidates.filter(r => selected.has(r))])
-        .filter(([,rows]) => needsAssessment(rows));
 }
 
 function evidence(details, row, usage) {
@@ -187,16 +182,16 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         if (assess) assess.hidden = selected.size > 0;
         select.textContent = selected.size && selected.size === ready.length ? 'Clear selection' : 'Select eligible';
         apply.disabled = !writable || !selected.size;
-        const count = selectionSets(scan.groups, selected).reduce((n,[,rs])=>n+rs.length,0);
-        apply.textContent = count ? 'Check selection with Jev' : 'Deactivate selected';
-        label.textContent = selected.size
-            ? count ? 'The selection differs from the assessed set. Check it with Jev before confirming.'
+        const count = selectionRequestLimit(selectionSets(scan.groups, selected));
+        apply.textContent = count ? 'Auto-check selection with Jev' : 'Deactivate selected';
+        label.textContent = notice || (selected.size
+            ? count ? 'The selection differs from the assessed set. Auto-check the remaining selection before confirming.'
                 : 'Review your selection. Only checked entries will be deactivated after confirmation.'
-            : guidance;
+            : guidance);
         const tokens = [...selected].reduce((n,r)=>n+r.tokens,0);
         summary.textContent = !writable ? 'Review only · Writes unavailable'
             : selected.size ? selected.size + ' selected · ~' + tokens + ' input tokens potentially saved' +
-                (count ? ' · Changed set needs up to ' + count + ' paid checks' : ' · Confirmation required')
+                (count ? ' · Up to ' + count + ' paid checks across automatic rounds' : ' · Confirmation required')
             : ready.length ? '0 selected · Only eligible entries can be deactivated'
             : pending.length && configured ? 'Up to ' + pending.length + ' paid requests · No changes yet'
             : 'No changes made';
