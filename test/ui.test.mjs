@@ -57,7 +57,7 @@ async function until(predicate) {
     }
     assert.fail('Timed out waiting for UI. '+warnings.join(', '));
 }
-test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and cancel',async()=>{
+test('full modal lifecycle, importer wait, assessment approval, apply, undo, change and cancel',async()=>{
     registerHooks({resolve(specifier,ctx,next) {
         if(specifier==='../../../../script.js') return {shortCircuit:true,url:'data:text/javascript,export const isGenerating=()=>false'};
         return next(specifier,ctx);
@@ -81,9 +81,9 @@ test('full modal lifecycle, importer wait, Jev approval, apply, undo, change and
     const run=find('Scan now').onclick();
     assert.ok(find('Cancel wait')); assert.equal(input.disabled,false);
     events.MESSAGE_RECEIVED.at(-1)();
-    await until(()=>find('Assess with Jev'));
+    await until(()=>find('Assess candidates'));
     assert.ok(input.disabled && form.inert);
-    find('Assess with Jev').onclick();
+    find('Assess candidates').onclick();
     await until(()=>find('Select eligible')?.hidden===false);
     assert.equal(find('Deactivate selected').disabled,true);
     assert.ok(modal().tree.filter(e=>e.type==='checkbox').every(e=>!e.checked));
@@ -131,10 +131,10 @@ function reviewFixture(configured = true) {
 test('missing connection explains setup, pending and protected rows have no checkbox',()=>{
     const ui = reviewFixture(false);
     ui.render();
-    assert.match(ui.label.textContent,/Set up Jev/);
+    assert.match(ui.label.textContent,/Set up assessment/);
     assert.equal(ui.boxes().length,0);
-    assert.equal(ui.tab('Needs Jev').children[1].textContent,'2');
-    ui.action('Set up Jev').onclick();
+    assert.equal(ui.tab('Needs assessment').children[1].textContent,'2');
+    ui.action('Set up assessment').onclick();
     assert.deepEqual(ui.choices,['setup']);
     ui.tab('Protected').onclick();
     assert.equal(ui.main.tree.filter(e=>e.tag==='details').length,1);
@@ -151,8 +151,8 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.boxes().length,1);
     assert.equal(ui.boxes()[0].checked,false);
     ui.action('Select eligible').onclick();
-    assert.equal(ui.action('Auto-check selection with Jev').disabled,false);
-    assert.equal(ui.action('Reassess with Jev').hidden,true);
+    assert.equal(ui.action('Auto-check selection').disabled,false);
+    assert.equal(ui.action('Reassess candidates').hidden,true);
     ui.tab('Protected').onclick();
     assert.equal(ui.boxes().length,0);
     assert.ok(ui.main.tree.some(e=>e.textContent.includes('May document a turning point')));
@@ -165,7 +165,7 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.action('Deactivate selected').disabled,true);
 });
 
-test('collapsed rows list every failed Jev threshold and concurrent local protections',()=>{
+test('collapsed rows list every failed assessment threshold and concurrent local protections',()=>{
     const ui = reviewFixture();
     const [row] = ui.scan.groups[0].candidates;
     row.decision = {reason:'fullySuperseded',scores:{
@@ -187,7 +187,7 @@ test('collapsed rows list every failed Jev threshold and concurrent local protec
     assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
 });
 
-test('automatic Jev checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{
+test('automatic assessment checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{
     const ui = reviewFixture();
     const [a,b] = ui.scan.groups[0].candidates;
     const c = {...b,entry:{...b.entry,uid:7}};

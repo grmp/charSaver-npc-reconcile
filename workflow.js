@@ -13,7 +13,7 @@ export function chatScanDecision(chat, previous, interval) {
     return { count, due: count - previous >= interval, reset: false };
 }
 
-// Automatic scans reuse Jev results while a group's profile and update entries stay unchanged.
+// Automatic scans reuse assessment results while a group's profile and update entries stay unchanged.
 export const assessmentMark = async group => ({
     mark: await hash([group.profiles, group.rows.map(r => r.entry)]),
     candidates: group.candidates.map(r => r.entry.uid),
@@ -76,7 +76,7 @@ export async function settleSelection(groups, selected, checkGroup, startRound =
                 if (!eligible(row)) selected.delete(row);
             }
             const remaining = rows.filter(row => selected.has(row));
-            ensure(remaining.length < rows.length || !needsAssessment(remaining), 'Jev did not finish checking this selection.');
+            ensure(remaining.length < rows.length || !needsAssessment(remaining), 'Assessment did not finish checking this selection.');
         }
     }
     return round;
@@ -88,7 +88,7 @@ export async function createBatch(scope, rows) {
         status: 'pending', items: await Promise.all(rows.map(async r => ({
             uid: r.entry.uid, before: r.entry.disable, fingerprint: await hash(r.entry),
             disabled: await hash({ ...r.entry, disable: true }), status: 'pending',
-            reason: 'Fully superseded · Jev passed', replacements: [...new Set(r.replacements.map(x => x.to.uid))],
+            reason: 'Fully superseded · Assessment passed', replacements: [...new Set(r.replacements.map(x => x.to.uid))],
         }))) };
 }
 

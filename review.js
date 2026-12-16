@@ -15,9 +15,9 @@ export function button(parent, label, action, cls = '') {
     return b;
 }
 
-const states = { ready: 'Eligible', pending: 'Needs Jev', protected: 'Protected', all: 'All entries' };
+const states = { ready: 'Eligible', pending: 'Needs assessment', protected: 'Protected', all: 'All entries' };
 const reasons = {
-    fullySuperseded: 'Jev could not confirm full replacement',
+    fullySuperseded: 'Assessment could not confirm full replacement',
     uniqueInformation: 'May contain unique lasting information',
     historicalSignificance: 'May document a turning point',
     relationshipDevelopment: 'May explain how the relationship developed',
@@ -84,7 +84,7 @@ function evidence(details, row, usage) {
         el(cell, 'span', scoreNames[k]);
         el(cell, 'b', String(v) + (k === 'fullySuperseded' ? ' / ≥ 0.90' : ' / ≤ 0.10'));
     }
-    el(details, 'div', 'Jev assessment' + usage(d), 'nr-help');
+    el(details, 'div', 'Assessment result' + usage(d), 'nr-help');
 }
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice }) {
@@ -97,9 +97,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     const checks = [];
     let filter = 'all';
     const guidance = !writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.' : notice || (!entries.length ? 'No active NPC updates found. Check the selected lorebook.'
-        : pending.length && !configured ? 'Set up Jev to check candidates. You can inspect the local scan now.'
+        : pending.length && !configured ? 'Set up assessment to check candidates. You can inspect the local scan now.'
         : ready.length ? 'Select eligible updates. Expand a row to compare the original with its replacement.'
-        : pending.length ? 'Scan complete. Check the highlighted updates with Jev before selecting them.'
+        : pending.length ? 'Scan complete. Check the highlighted updates with the assessment model before selecting them.'
         : 'No entries are eligible. Each protected update shows why it was kept.');
     const filters = el(main, 'div', '', 'nr-metrics');
     const list = el(main, 'div');
@@ -137,9 +137,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 el(info, 'b', 'UID ' + row.entry.uid + (stamp ? ' · ' + stamp.replaceAll('T',' ') : ''));
                 if (state === 'protected') {
                     const lines = protectionReasons(group, row);
-                    if (!lines.length) lines.push('Incomplete Jev assessment');
+                    if (!lines.length) lines.push('Incomplete assessment');
                     for (const line of lines) el(info, 'div', '• ' + line, 'nr-reason');
-                } else el(info, 'div', state === 'ready' ? 'All facts replaced · Passed Jev checks'
+                } else el(info, 'div', state === 'ready' ? 'All facts replaced · Passed assessment checks'
                     : 'Later updates replace all relationship values', 'nr-reason');
                 el(summary, 'span', '~' + row.tokens + ' tokens', 'nr-tokens');
                 evidence(details, row, usage);
@@ -161,8 +161,8 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     button(actions, 'History', () => choose('history'));
     let assess;
     if (canAssess) {
-        if (!configured) button(actions, 'Set up Jev', () => choose('setup'), 'nr-primary');
-        else assess = button(actions, pending.length ? 'Assess with Jev' : 'Reassess with Jev',
+        if (!configured) button(actions, 'Set up assessment', () => choose('setup'), 'nr-primary');
+        else assess = button(actions, pending.length ? 'Assess candidates' : 'Reassess candidates',
             () => choose('assess'), pending.length && !ready.length ? 'nr-primary' : '');
     }
     const select = button(actions, 'Select eligible', () => {
@@ -183,7 +183,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         select.textContent = selected.size && selected.size === ready.length ? 'Clear selection' : 'Select eligible';
         apply.disabled = !writable || !selected.size;
         const count = selectionRequestLimit(selectionSets(scan.groups, selected));
-        apply.textContent = count ? 'Auto-check selection with Jev' : 'Deactivate selected';
+        apply.textContent = count ? 'Auto-check selection' : 'Deactivate selected';
         label.textContent = notice || (selected.size
             ? count ? 'The selection differs from the assessed set. Auto-check the remaining selection before confirming.'
                 : 'Review your selection. Only checked entries will be deactivated after confirmation.'

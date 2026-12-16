@@ -58,7 +58,7 @@ function start() {
     }
     selector.onchange = refresh;
     heading.addEventListener('click', refresh);
-    el(overview, 'p', 'Scan locally, check candidates with Jev, then choose what to deactivate. Chat stays locked during review.', 'nr-help');
+    el(overview, 'p', 'Scan locally, check candidates with the assessment model, then choose what to deactivate. Chat stays locked during review.', 'nr-help');
     const launch = el(overview, 'div', '', 'nr-actions');
     const scanButton = button(launch, 'Scan now', () => manual(false), 'nr-primary');
     const historyButton = button(launch, 'Reconciliation history', () => manual(true));
@@ -67,7 +67,7 @@ function start() {
     status.setAttribute('role','status');
     const manager = el(body,'details');
     const setup = el(manager,'summary');
-    el(manager,'p','A key is required only for Jev checks. Leave it unsaved to use it in this tab only.', 'nr-help');
+    el(manager,'p','A key is required only for assessment checks. Leave it unsaved to use it in this tab only.', 'nr-help');
     const rules = el(body,'details');
     el(rules,'summary','Scan settings & automation');
     el(rules,'p','Automatic scans follow charSaver after every N chat messages. They never deactivate entries.', 'nr-help');
@@ -75,7 +75,7 @@ function start() {
         try { config(); return true; } catch { return false; }
     }
     function updateSetup() {
-        setup.textContent = 'Jev connection · ' + (configured() ? 'Configured' : 'Setup needed');
+        setup.textContent = 'Assessment connection · ' + (configured() ? 'Configured' : 'Setup needed');
     }
     function field(parent, name, label, type, min = 1) {
         const wrap = el(parent, 'label', '', 'nr-field');
@@ -207,7 +207,7 @@ function start() {
                 task.guard();
                 const fingerprint = await hash(task.data);
                 const scan = analyze(task.data, settings.recent);
-                // Reuse earlier Jev results for NPCs whose entries and candidate set did not change.
+                // Reuse earlier assessment results for NPCs whose entries and candidate set did not change.
                 await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
                 const pending = scan.groups.filter(group => group.candidates.some(row => !row.decision));
                 if (pending.length && settings.paid && key) {
@@ -304,7 +304,7 @@ function start() {
                 el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
                 return;
             }
-            ['Local scan','Jev check','Select & confirm'].forEach((name,i) => {
+            ['Local scan','Assessment','Select & confirm'].forEach((name,i) => {
                 const node = el(steps,'span',(i < current ? '✓' : i+1) + '  ' + name,
                     i < current ? 'nr-done' : i === current ? 'nr-active' : '');
                 if (i === current) node.setAttribute('aria-current','step');
@@ -355,7 +355,7 @@ function start() {
             progress.max = count;
             let index = 0;
             for (const [g,rows] of groups) await evaluate(g, rows, profile, signal, task.check, row => {
-                label.textContent = 'Jev check ' + (index+1) + ' of ' + count + ' · ' + row.name + ' · UID ' + row.entry.uid;
+                label.textContent = 'Assessment check ' + (index+1) + ' of ' + count + ' · ' + row.name + ' · UID ' + row.entry.uid;
                 progress.value = ++index;
             });
             return true;
@@ -364,7 +364,7 @@ function start() {
             const limit = selectionRequestLimit(sets);
             const first = sets.reduce((n, [, rows]) => n + rows.length, 0);
             const profile = config();
-            if (!confirm('Start automatic Jev checks for this selection? The first round sends up to ' + first
+            if (!confirm('Start automatic assessment checks for this selection? The first round sends up to ' + first
                 + ' paid requests. The maximum across all rounds is ' + limit
                 + '. Entries that fail a check are removed from the selection. Deactivation requires separate confirmation.')) return;
             step(1);
@@ -375,7 +375,7 @@ function start() {
                     if (startedInRound) progress.value = ++completed;
                     startedInRound++;
                     requests++;
-                    label.textContent = 'Automatic Jev check · Round ' + round + ' · '
+                    label.textContent = 'Automatic assessment check · Round ' + round + ' · '
                         + (completed + 1) + ' of ' + total + ' · ' + requests + ' requests started'
                         + ' · ' + row.name + ' · UID ' + row.entry.uid;
                 }), (round, count) => {
@@ -386,9 +386,9 @@ function start() {
                     progress.value = 0;
                 });
             progress.value = total;
-            notice = 'Automatic Jev checks finished · ' + rounds + ' rounds · ' + selected.size
+            notice = 'Automatic assessment checks finished · ' + rounds + ' rounds · ' + selected.size
                 + ' entries ready for confirmation.';
-            if (!selected.size) notice = 'Automatic Jev checks finished. No selected entries passed.';
+            if (!selected.size) notice = 'Automatic assessment checks finished. No selected entries passed.';
         }
         while (!signal.aborted) {
             task.guard();
