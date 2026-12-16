@@ -92,7 +92,7 @@ test('failed connections and timeouts protect candidates', async () => {
         assert.doesNotMatch(JSON.stringify(d),/dummy-key/);
     }
 });
-test('Jev receives each active XML block once in story order across interleaved UIDs', async () => {
+test('Assessment receives each active XML block once in story order across interleaved UIDs', async () => {
     const early = block(1,'trust=low').replaceAll('\n','\r\n');
     const middle = block(1,'trust=growing').replace('10:01','10:01:30');
     const late = block(3,'trust=high');
@@ -120,7 +120,7 @@ test('Jev receives each active XML block once in story order across interleaved 
     assert.deepEqual(requests[2].state.timeline.map(b=>b.status),['candidate','retain','candidate','retain']);
     assert.equal(g.blocks[0].content,current);
 });
-test('invalid or tied story times prevent any Jev request', async () => {
+test('invalid or tied story times prevent any assessment request', async () => {
     for (const bad of [block(1).replace('10:01','10:01:00'),block(2).replace('07-12','02-30')]) {
         const g = group(book(block(1),bad,block(3)));
         let calls = 0;
@@ -147,7 +147,7 @@ test('combined removals exclude each other from retained evidence, changed set r
     assert.equal(needsAssessment(g.candidates),false);
     assert.equal(needsAssessment(g.candidates.slice(1)),true);
 });
-test('changed chat or source while Jev runs invalidates assessment', async()=>{
+test('changed chat or source while the assessment runs it invalidates the result', async()=>{
     const g = group(clean(),2);
     let valid = true;
     await assert.rejects(evaluate(g,g.candidates,config,null,()=>assert.ok(valid),()=>{},async()=>{valid=false;return answer();}));
@@ -162,7 +162,7 @@ test('automatic scan uses new chat messages and resets after deletions', () => {
     assert.equal(chatScanDecision(messages(30),30,10).due,false);
     assert.deepEqual(chatScanDecision(messages(19),30,10), {count:19,due:false,reset:true});
 });
-test('automatic scans reuse Jev decisions only for unchanged NPC groups', async () => {
+test('automatic scans reuse assessment decisions only for unchanged NPC groups', async () => {
     const data = clean();
     let calls = 0;
     const first = analyze(data, 2);

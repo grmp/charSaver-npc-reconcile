@@ -3,7 +3,7 @@
 ## Components
 
 - `analysis.js` resolves scope, parses active entries and maps each property to its latest surviving witness.
-- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first Jev timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads.
+- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first assessment timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads.
 - `workflow.js` owns scheduling, combined assessment, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
@@ -12,7 +12,7 @@
 
 Reviewed grmp/charSaver and the matching local checkout at 03c2151, the NPC Tracker in the 3.2 Ensemble v2 preset and the existing Director Decision integration. charSaver awaits creation and updates inside MESSAGE_RECEIVED. Its internal queue is private. The host command schedules a debounced save. Recheck these assumptions on host or importer upgrades.
 
-Read-only comparison with Villa Mirador found 98 entries, 11 profiles and 71 Kiki updates. Of those, 32 were disabled and 39 active. The parser identified 29 structural candidates and 10 necessary or protected entries. Candidate text was about 68.2% by raw character count. The earlier 69.6% reference uses a different measurement. Neither percentage is a token guarantee. No live Jev result was collected.
+Read-only comparison with Villa Mirador found 98 entries, 11 profiles and 71 Kiki updates. Of those, 32 were disabled and 39 active. The parser identified 29 structural candidates and 10 necessary or protected entries. Candidate text was about 68.2% by raw character count. The earlier 69.6% reference uses a different measurement. Neither percentage is a token guarantee. No live assessment result was collected.
 
 ## Owner playtest
 
