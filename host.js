@@ -37,7 +37,7 @@ export function observe(c, gate, changed, invalidate) {
     return coordinated;
 }
 
-export function hostIO({ context, scope, guard, persist, progress, read = fresh, expect = () => {} }) {
+export function hostIO({ context, scope, guard, persist, progress, read = fresh, expect = () => {}, verifyTimeout = 12 }) {
     const book = scope.book;
     const command = () => context().SlashCommandParser?.commands?.setentryfield;
     const check = async expected => {
@@ -58,7 +58,7 @@ export function hostIO({ context, scope, guard, persist, progress, read = fresh,
         },
         async verify(expected) {
             // The host debounces persistence. Never dispatch the next UID on cache acknowledgement.
-            const deadline = Date.now()+12000;
+            const deadline = Date.now()+verifyTimeout*1000;
             do {
                 await delay(200);
                 const stored = await read(context(), book);
@@ -83,6 +83,11 @@ export function journal(c) {
         localStorage.setItem(storageKey, value);
         last = value;
     } };
+}
+
+export function exportHistory(log, book) {
+    return JSON.stringify({ exported: new Date().toISOString(), book: book || null,
+        batches: log.history.filter(batch => !book || batch.book === book) }, null, 2);
 }
 
 // A later edit invalidates ownership even if the user subsequently reverses that edit.

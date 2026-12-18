@@ -24,6 +24,7 @@ const reasons = {
     unresolvedConsequences: 'May contain an unresolved commitment or conflict',
     continuityRisk: 'Removing this could break continuity',
     'Current information': 'Still provides a current relationship value',
+    'Unresolved update identity in this book': 'Unresolved entries elsewhere in this book protect every NPC',
     'Other attributes': 'Contains facts beyond relationship updates',
     'Recent update': 'Inside the protected recent window',
 };
@@ -84,7 +85,7 @@ function evidence(details, row, usage) {
         el(cell, 'span', scoreNames[k]);
         el(cell, 'b', String(v) + (k === 'fullySuperseded' ? ' / ≥ 0.90' : ' / ≤ 0.10'));
     }
-    el(details, 'div', 'Assessment result' + usage(d), 'nr-help');
+    el(details, 'div', 'Assessment result' + (row.reused ? ' · reused from an earlier pass' : '') + usage(d), 'nr-help');
 }
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice }) {
@@ -102,6 +103,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         : pending.length ? 'Scan complete. Check the highlighted updates with the assessment model before selecting them.'
         : 'No entries are eligible. Each protected update shows why it was kept.');
     const filters = el(main, 'div', '', 'nr-metrics');
+    if (scan.invalid.length) el(main, 'p', 'Unresolved entries (UID '
+        + scan.invalid.map(row => row.entry.uid).join(', ')
+        + ') protect every NPC in this book. Repair or disable them in World Info, then scan again.', 'nr-help');
     const list = el(main, 'div');
     const tabs = new Map();
     function show(key) {

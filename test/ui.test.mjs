@@ -187,6 +187,20 @@ test('collapsed rows list every failed assessment threshold and concurrent local
     assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
 });
 
+test('unresolved entries name their UIDs and explain the book-wide protection',()=>{
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    const broken = structuredClone(data);
+    broken.entries[9] = { uid: 9, disable: false, key: ['example'], comment: 'Update #9 for Lena',
+        content: '<npc_update name="Lena" timestamp="2025-01-01T10:09">\n- Relationships=\n  - M= trust=9\n</npc_update>\ntrailing text' };
+    const scan = analyze(broken, 1);
+    assert.equal(scan.invalid.length, 1);
+    renderReview({ scan, main, footer, label, selected: new Set(), writable: true, configured: true, usage: () => '', choose() {} });
+    const notice = main.tree.find(e => e.textContent.includes('Unresolved entries (UID 9)'));
+    assert.ok(notice);
+    assert.match(notice.textContent, /protect every NPC in this book/);
+    assert.ok(main.tree.some(e => e.textContent.includes('Unresolved entries elsewhere in this book protect every NPC')));
+});
+
 test('automatic assessment checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{
     const ui = reviewFixture();
     const [a,b] = ui.scan.groups[0].candidates;

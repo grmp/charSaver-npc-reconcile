@@ -3,8 +3,8 @@
 ## Components
 
 - `analysis.js` resolves scope, parses active entries and maps each property to its latest surviving witness.
-- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first assessment timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads.
-- `workflow.js` owns scheduling, combined assessment, sequencing, recovery eligibility and chat locking.
+- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first assessment timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads. It also marks concluded score sets as final (`settled`).
+- `workflow.js` owns scheduling, combined assessment, the incremental decision store shared by manual and automatic passes (persisted in extension settings), sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
 
@@ -21,5 +21,6 @@ Read-only comparison with Villa Mirador found 98 entries, 11 profiles and 71 Kik
 3. With a trusted bridge, inspect request count, threshold decisions, replacement rows and exact-subset reassessment. Confirm no checkboxes start selected.
 4. Apply two eligible UIDs. Compare exports. Only the approved disable flags should differ. Check the history after reload, undo one batch and repeat the scan.
 5. Edit a disabled entry manually and verify restoration skips it. Simulate a lost response on a test host and confirm uncertain items are never automatically restored.
+6. Assess candidates, reload, and scan again: reused rows are marked and trigger no new paid requests. Change the selection and confirm the exact-set recheck still fires.
 
 No deployment, publication, paid calls or production writes during development.

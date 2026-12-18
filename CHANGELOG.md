@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- Share one incremental decision store between manual and automatic passes and persist concluded decisions (hashes, UIDs, scores only) in extension settings across reloads.
+- Skip paid re-assessment for concluded decisions that judged the exact same removal set; inconclusive results are retried and never persisted. Reassess candidates forces a fresh check.
+- Name the UIDs of unresolved entries that protect a whole book, in the review and the automatic scan status.
+- Make the save-verification window configurable (verifyTimeout, 1-60 seconds, default 12).
+- Export the reconciliation history as JSON and flag interrupted batches for manual inspection.
+- Document threshold calibration with synthetic fixtures. Key changes no longer clear cached decisions; endpoint and model changes still do.
+
 ## 1.4.2
 
 - Reset the chat-message interval once after upgrading, so inherited block-based values no longer trigger a scan on every message.
