@@ -1,7 +1,7 @@
 import { attrs, PARSER_VERSION, classifyIssue, parseUpdateBlocks } from './parser.js';
 
 export { parseUpdateBlocks } from './parser.js';
-export const ANALYSIS_VERSION = `4.${PARSER_VERSION}`;
+export const ANALYSIS_VERSION = `5.${PARSER_VERSION}`;
 export const estimate = text => Math.ceil(text.length / 4);
 export const summaryComment = name => 'Update ' + name + ' Summary';
 export const canonical = value => JSON.stringify(value, (_, v) =>
@@ -55,6 +55,112 @@ const normalizeBlock = (block, uid) => {
     return { ...block, uid, blockId,
         issues: block.issues.map(issue => ({ ...issue, uid, blockId })) };
 };
+const compareValues = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+const comparePresentation = (left, right) => compareValues(left.uid, right.uid)
+    || compareValues(left.blockIndex, right.blockIndex)
+    || compareValues(left.start, right.start)
+    || compareValues(left.blockId, right.blockId);
+const factKey = (counterpart, property) => JSON.stringify([counterpart, property]);
+
+const buildTieGroups = (npc, blocks) => {
+    const blocksByTime = new Map();
+    for (const block of blocks) {
+        const timestampMs = time(block);
+        if (!Number.isFinite(timestampMs)) continue;
+        if (!blocksByTime.has(timestampMs)) blocksByTime.set(timestampMs, []);
+        blocksByTime.get(timestampMs).push(block);
+    }
+    const tieGroups = [], tiesByTime = new Map();
+    for (const [timestampMs, members] of blocksByTime) {
+        if (members.length < 2) continue;
+        members.sort(comparePresentation);
+        const valuesByKey = new Map();
+        members.forEach((block, presentationPosition) => {
+            if (!block.complete) return;
+            for (const [key, fact] of block.facts) {
+                if (!valuesByKey.has(key)) valuesByKey.set(key, []);
+                valuesByKey.get(key).push({ uid: block.uid, blockId: block.blockId,
+                    value: fact.value, presentationPosition, counterpart: fact.counterpart, property: fact.property });
+            }
+        });
+        const conflicts = [];
+        for (const values of valuesByKey.values()) {
+            if (new Set(values.map(value => value.value)).size < 2) continue;
+            conflicts.push({ counterpart: values[0].counterpart, property: values[0].property,
+                values: values.map(({ uid, blockId, value, presentationPosition }) =>
+                    ({ uid, blockId, value, presentationPosition })) });
+        }
+        conflicts.sort((left, right) => compareValues(left.counterpart, right.counterpart)
+            || compareValues(left.property, right.property));
+        const tie = {
+            id: `tie:${JSON.stringify([npc, timestampMs])}`, npc, timestampMs,
+            timestamp: new Date(timestampMs).toISOString(),
+            status: conflicts.length ? 'value-conflict' : members.some(block => !block.complete)
+                ? 'unresolved' : 'compatible',
+            members: members.map((block, presentationPosition) => ({
+                uid: block.uid, blockId: block.blockId, timestamp: block.timestamp, presentationPosition,
+                rawSourceId: `update:${block.uid}`, complete: block.complete, unparsed: block.unparsed === true,
+            })),
+            conflicts,
+        };
+        tieGroups.push(tie);
+        tiesByTime.set(timestampMs, tie);
+    }
+    tieGroups.sort((left, right) => compareValues(left.timestampMs, right.timestampMs)
+        || compareValues(left.id, right.id));
+    return { tieGroups, tiesByTime };
+};
+
+const buildCurrent = (blocks, tiesByTime) => {
+    const occurrencesByKey = new Map();
+    for (const block of blocks) {
+        if (!block.complete || !finiteTime(block)) continue;
+        for (const [key, fact] of block.facts) {
+            if (!occurrencesByKey.has(key)) occurrencesByKey.set(key, []);
+            occurrencesByKey.get(key).push({ block, fact, time: time(block) });
+        }
+    }
+    const latest = new Map(), jointWitnesses = [];
+    for (const [key, occurrences] of occurrencesByKey) {
+        const newestTime = occurrences.reduce((newest, entry) => Math.max(newest, entry.time), -Infinity);
+        const newest = occurrences.filter(entry => entry.time === newestTime);
+        const tie = tiesByTime.get(newestTime);
+        const witness = entry => ({ fact: { ...entry.fact, uid: entry.block.uid,
+            timestamp: entry.block.timestamp }, tie: tie || null });
+        if (!tie) {
+            latest.set(key, witness(newest[0]));
+            continue;
+        }
+        const conflict = tie.conflicts.find(candidate =>
+            factKey(candidate.counterpart, candidate.property) === key);
+        if (conflict) {
+            latest.set(key, { fact: null, tie, conflict });
+            continue;
+        }
+        if (tie.members.some(member => !member.complete)) {
+            latest.set(key, { fact: null, tie, unresolved: true });
+            continue;
+        }
+        if (newest.length > 1) {
+            const positions = new Map(tie.members.map(member => [member.blockId, member.presentationPosition]));
+            newest.sort((left, right) => compareValues(positions.get(left.block.blockId),
+                positions.get(right.block.blockId)));
+            const joint = { tie, key, counterpart: newest[0].fact.counterpart,
+                property: newest[0].fact.property,
+                members: newest.map(entry => ({ uid: entry.block.uid, blockId: entry.block.blockId,
+                    value: entry.fact.value, presentationPosition: positions.get(entry.block.blockId) })) };
+            jointWitnesses.push(joint);
+            latest.set(key, { fact: null, tie, joint });
+            continue;
+        }
+        latest.set(key, witness(newest[0]));
+    }
+    const entries = [...latest.values()];
+    return { latest, jointWitnesses,
+        current: entries.filter(entry => entry.fact).map(entry => entry.fact),
+        hasUnresolvedCurrent: entries.some(entry => !entry.fact) };
+};
+
 const segmentsComplete = (segments, start, end) => {
     let cursor = start;
     for (const segment of segments) {
@@ -94,11 +200,12 @@ const invalidateRow = (row, message) => {
 };
 
 export function analyze(data, recent = 2) {
+    const recentLimit = Number.isSafeInteger(recent) && recent >= 0 ? recent : 2;
     const groups = new Map(), invalid = [];
     function group(name) {
         if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], summaries: [], blocks: [],
             current: [], issues: [], assessmentInputs: [], summaryBlockers: [], carryableIssues: [],
-            evidenceSources: [], rawEvidenceComplete: false });
+            evidenceSources: [], rawEvidenceComplete: false, tieGroups: [] });
         return groups.get(name);
     }
     for (const [id, entry] of Object.entries(data.entries)) {
@@ -166,18 +273,9 @@ export function analyze(data, recent = 2) {
             return Number.isFinite(left) && Number.isFinite(right) ? right - left : 0;
         });
         const timedBlocks = g.blocks.filter(finiteTime);
-        const times = new Map();
-        for (const block of timedBlocks) {
-            const timestamp = time(block);
-            if (!times.has(timestamp)) times.set(timestamp, []);
-            times.get(timestamp).push(block);
-        }
-        const tiedBlocks = [...times.values()].filter(blocks => blocks.length > 1).flat();
+        const { tieGroups, tiesByTime } = buildTieGroups(g.name, g.blocks);
+        g.tieGroups = tieGroups;
         const issues = [...g.blocks.flatMap(block => block.issues), ...invalidIssues];
-        if (tiedBlocks.length) issues.push(makeIssue('conflicting-timestamps', 'Conflicting timestamps', 'group', {
-            sourceUids: [...new Set(tiedBlocks.map(block => block.uid))],
-            sourceBlocks: tiedBlocks.map(block => block.blockId),
-        }));
         if (g.summaries.length > 1)
             issues.push(makeIssue('conflicting-summaries', 'Conflicting active summaries', 'group'));
         g.issues = issues;
@@ -189,29 +287,40 @@ export function analyze(data, recent = 2) {
         const summaryTimes = g.summaries.map(summary => time(summary.blocks[0])).filter(Number.isFinite);
         const summaryTime = summaryTimes.length ? Math.max(...summaryTimes) : -Infinity;
         g.summaryTimestamp = g.summaries.length === 1 ? g.summaries[0].blocks[0].timestamp : '';
-        const latest = new Map();
-        for (const block of g.blocks) {
-            if (!block.complete || !finiteTime(block)) continue;
-            for (const [key, fact] of block.facts) if (!latest.has(key))
-                latest.set(key, { ...fact, uid: block.uid, timestamp: block.timestamp });
-        }
-        g.current = [...latest.values()];
-        g.currentComplete = g.blocks.every(block => block.complete && finiteTime(block));
+        const { latest, jointWitnesses, current, hasUnresolvedCurrent } = buildCurrent(g.blocks, tiesByTime);
+        g.current = current;
+        g.currentComplete = g.blocks.every(block => block.complete && finiteTime(block))
+            && !hasUnresolvedCurrent;
         g.parseComplete = g.currentComplete && g.summaries.every(summary =>
             summary.blocks.every(block => block.complete && finiteTime(block)));
         g.evidenceSources = [...g.rows, ...g.summaries].map(evidenceSource);
         // This describes lossless raw coverage only; fatal issues are tracked separately.
         g.rawEvidenceComplete = relevantInvalid.length === 0
             && g.evidenceSources.every(source => source.rawComplete);
-        const protectedIds = new Set(timedBlocks.slice(0, recent).map(block => block.uid));
+        const recentBlocks = timedBlocks.slice(0, recentLimit);
+        const recentBoundary = recentBlocks.length ? time(recentBlocks.at(-1)) : null;
+        const protectedIds = new Set(timedBlocks.filter((block, index) => index < recentLimit
+            || (recentBoundary !== null && time(block) === recentBoundary)).map(block => block.uid));
+        const tieProtections = [
+            ...g.tieGroups.flatMap(tie => tie.conflicts.map(conflict => ({
+                tie, key: factKey(conflict.counterpart, conflict.property),
+                counterpart: conflict.counterpart, property: conflict.property, members: conflict.values,
+                code: 'timestamp-value-conflict', message: 'Conflicting values at equal timestamp',
+            }))),
+            ...jointWitnesses.map(joint => ({
+                tie: joint.tie, key: joint.key, counterpart: joint.counterpart, property: joint.property,
+                members: joint.members, code: 'timestamp-tie-witness',
+                message: 'Identical timestamp tie values need an independent witness',
+            })),
+        ];
         for (const row of g.rows) {
             const uid = row.entry.uid;
+            const identity = protection => JSON.stringify([protection.code, protection.message, protection.scope,
+                protection.sourceUid, protection.sourceBlock, protection.blocksAssessment,
+                protection.tieId ?? null, protection.counterpart ?? null, protection.property ?? null]);
             const add = protection => {
-                const key = JSON.stringify([protection.code, protection.message, protection.scope,
-                    protection.sourceUid, protection.sourceBlock, protection.blocksAssessment]);
-                if (!row.protections.some(existing => JSON.stringify([existing.code, existing.message,
-                    existing.scope, existing.sourceUid, existing.sourceBlock, existing.blocksAssessment]) === key))
-                    row.protections.push(protection);
+                const key = identity(protection);
+                if (!row.protections.some(existing => identity(existing) === key)) row.protections.push(protection);
             };
             for (const issue of issues.filter(issue => issue.scope !== 'block'))
                 add(evidenceProtection(issue));
@@ -228,16 +337,33 @@ export function analyze(data, recent = 2) {
                     || time(block) >= time(candidate));
                 if (dependent) add(evidenceProtection(issue, own ? 'entry' : 'dependency'));
             }
+            for (const tieProtection of tieProtections) {
+                const affected = row.blocks.some(block => block.facts.has(tieProtection.key)
+                    && (!finiteTime(block) || time(block) <= tieProtection.tie.timestampMs));
+                if (!affected) continue;
+                for (const member of tieProtection.members) {
+                    const own = row.blocks.some(block => block.blockId === member.blockId);
+                    add({ code: tieProtection.code, message: tieProtection.message,
+                        scope: own ? 'entry' : 'dependency', kind: 'evidence',
+                        category: 'timestamp', carryable: false, summaryDisposition: 'assessment-only',
+                        sourceUid: member.uid, sourceBlock: member.blockId, tieId: tieProtection.tie.id,
+                        counterpart: tieProtection.counterpart, property: tieProtection.property,
+                        presentationPosition: member.presentationPosition,
+                        blocksAssessment: true, blocksWrite: true });
+                }
+            }
             for (const block of row.blocks) {
                 // Invalid blocks already retain their own fatal issue; do not cascade a
                 // second generic coverage error from their untrusted partial facts.
                 if (!block.complete || !finiteTime(block)) continue;
                 for (const [key, fact] of block.facts) {
-                    const to = latest.get(key);
-                    if (!to) {
+                    const candidate = latest.get(key);
+                    if (!candidate) {
                         add(policyProtection('incomplete-evidence', 'Incomplete evidence', uid, true));
                         continue;
                     }
+                    if (!candidate.fact) continue;
+                    const to = candidate.fact;
                     if (to.uid === uid || !finiteTime(to) || time(to) <= time(block))
                         add(policyProtection('current-information', 'Current information', uid));
                     else row.replacements.push({ from: { ...fact, timestamp: block.timestamp }, to });

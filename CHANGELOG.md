@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replace blanket equal-timestamp blocking with lossless tieGroups raw evidence, presentation-only ordering and targeted assessment protections while keeping invalid timestamps and active-summary boundaries fatal.
 - Add a lossless offset-preserving parser with raw segments, structured issues and tolerant regular-read variants while keeping summary validation strict.
 - Scope evidence protection through entry and replacement dependencies, excluding issue-bearing blocks from structural witnesses.
 - Version assessment packets and caches, and preflight the complete selection and every UID fingerprint before the first write.

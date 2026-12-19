@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { analyze, resolveBook, canonical } from '../analysis.js';
-import { assess, evidence, questions, connection } from '../decision.js';
+import { EVIDENCE_VERSION, assess, evidence, questions, connection } from '../decision.js';
 import { hostIO, observe } from '../host.js';
 import { apply, assessmentMark, carryDecisions, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, chatScanDecision } from '../workflow.js';
 
@@ -59,8 +59,8 @@ test('appended entries are indivisible and naming variants preserve block identi
     assert.deepEqual(candidates(data),[1]);
     assert.deepEqual(group(data,2).candidates,[]);
 });
-test('reject invalid dates, equal times, missing names, conflicting identities, malformed content', () => {
-    for (const bad of [block(2),block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
+test('reject invalid dates, missing names, conflicting identities, malformed content', () => {
+    for (const bad of [block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
         block(1,'trust=x',''),block(1)+'extra',block(1)+block(3,'trust=x','Other'),block(1,'trust=x; trust=y'),
         block(1).replace('</npc_update>',''),block(1,'trust=x; trust=')])
         assert.equal(analyze(book(bad,block(2)),0).groups.flatMap(g=>g.candidates).length,0);
@@ -120,14 +120,80 @@ test('Assessment receives each active XML block once in story order across inter
     assert.deepEqual(requests[2].state.timeline.map(b=>b.status),['candidate','retain','candidate','retain']);
     assert.equal(g.blocks[0].content,current);
 });
-test('invalid or tied story times prevent any assessment request', async () => {
-    for (const bad of [block(1).replace('10:01','10:01:00'),block(2).replace('07-12','02-30')]) {
+test('invalid story times prevent any assessment request', async () => {
+    for (const bad of [block(2).replace('07-12','02-30'),block(2).replace('10:02','24:02')]) {
         const g = group(book(block(1),bad,block(3)));
         let calls = 0;
         await evaluate(g,g.candidates,config,null,()=>{},()=>{},async()=>{ calls++; return answer(); });
         assert.equal(calls,0);
         assert.equal(evidence(g,g.rows[0],[1]),null);
     }
+});
+test('compatible tied story times retain raw timeline without arbitrary replacement winners', async () => {
+    const g = group(book(block(1,'trust=low'),block(2,'trust=high'),
+        block(3,'role=partner'),block(3,'background=shared')));
+    assert.equal(g.tieGroups.length,1);
+    assert.equal(g.tieGroups[0].status,'compatible');
+    assert.equal(EVIDENCE_VERSION,3);
+    const candidate = g.rows.find(row=>row.entry.uid===1);
+    assert.deepEqual(candidate.replacements.map(replacement=>replacement.to.uid),[2]);
+    assert.ok(g.candidates.includes(candidate));
+    const requests = [];
+    await evaluate(g,[candidate],config,null,()=>{},()=>{},async(_,opts)=>{
+        requests.push(JSON.parse(opts.body));
+        return answer();
+    });
+    assert.equal(requests.length,1);
+    const { state, questions } = requests[0];
+    assert.deepEqual(state.timeline.map(block=>block.uid),[1,2,3,4]);
+    assert.equal(state.tieGroups.length,1);
+    assert.deepEqual(state.timeline.filter(block=>block.tieId)
+        .map(block=>block.presentationPosition),[0,1]);
+    assert.deepEqual(state.tieGroups[0].conflicts,[]);
+    for (const question of Object.values(questions))
+        assert.match(question.instructions,/strictly greater parsed timestamp/);
+});
+test('strictly newer independent evidence resolves an older tie conflict', () => {
+    const g = group(book(block(1,'trust=low'),block(2,'trust=medium'),block(2,'trust=high'),
+        block(3,'trust=stable'),block(4,'trust=final')));
+    const current = g.current.find(fact=>fact.property==='trust');
+    assert.equal(current.value,'final');
+    assert.equal(current.uid,5);
+    const candidate = g.rows.find(row=>row.entry.uid===4);
+    assert.ok(!candidate.protections.some(protection=>protection.code==='timestamp-value-conflict'));
+    assert.deepEqual(candidate.replacements.map(replacement=>replacement.to.uid),[5]);
+    assert.ok(g.candidates.includes(candidate));
+    const state = evidence(g,candidate,[4]);
+    assert.ok(state);
+    assert.equal(state.survivingProperties.find(fact=>fact.property==='trust').value,'final');
+    assert.equal(state.tieGroups[0].status,'value-conflict');
+    assert.ok(state.timeline.some(block=>block.uid===2 && block.content.includes('trust=medium')));
+    assert.ok(state.timeline.some(block=>block.uid===3 && block.content.includes('trust=high')));
+});
+test('same-entry newer evidence never bypasses whole-entry conflict protection', () => {
+    const combined = block(2,'trust=medium') + '\n' + block(2,'trust=high') + '\n' + block(3,'trust=stable');
+    const g = group(book(combined,block(1,'trust=low')));
+    const current = g.current.find(fact=>fact.property==='trust');
+    assert.equal(current.value,'stable');
+    assert.equal(current.uid,1);
+    assert.equal(g.candidates.length,0);
+    for (const row of g.rows) {
+        assert.ok(row.protections.some(protection=>protection.code==='timestamp-value-conflict'));
+        assert.equal(evidence(g,row,[row.entry.uid]),null);
+    }
+    const own = g.rows.find(row=>row.entry.uid===1);
+    assert.ok(own.protections.some(protection=>protection.code==='current-information'));
+});
+test('tied value conflicts protect assessment without choosing a winner', async () => {
+    const g = group(book(block(1,'trust=low'),block(1,'trust=high')));
+    assert.equal(g.tieGroups[0].status,'value-conflict');
+    assert.ok(g.current.every(fact=>fact.property!=='trust'));
+    assert.ok(g.rows.every(row=>row.protections.some(protection=>protection.code==='timestamp-value-conflict')));
+    assert.ok(g.rows.every(row=>row.replacements.length===0));
+    let calls = 0;
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},async()=>{ calls++; return answer(); });
+    assert.equal(calls,0);
+    for (const row of g.rows) assert.equal(evidence(g,row,[row.entry.uid]),null);
 });
 test('combined removals exclude each other from retained evidence, changed set requires reassessment', async () => {
     const g = group(clean(),2);

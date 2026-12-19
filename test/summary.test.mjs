@@ -51,6 +51,15 @@ function proposal(state) {
         warnings: [],
     };
 }
+function assertTieReferences(state) {
+    for (const tie of state.tieGroups || []) for (const member of tie.members) {
+        const update = state.updates.find(candidate => candidate.blockId === member.blockId);
+        assert.ok(update, 'Missing tied update ' + member.blockId);
+        assert.equal(update.tieId, tie.id);
+        assert.equal(update.presentationPosition, member.presentationPosition);
+        assert.equal(typeof update.content, 'string');
+    }
+}
 
 test('standard npc_update summaries are excluded from normal candidates and replacement witnesses', () => {
     const data = fixture();
@@ -174,11 +183,89 @@ test('carry-raw issue offsets are relative to their block in multi-block entries
         assert.match(summaryScanProblem(invalidScan), /issue offsets/i);
     }
 });
-test('timestamp and malformed-structure blockers remain fatal with carry-raw evidence', () => {
-    const tied = boundaryFixture();
-    tied.entries[2].content = block(stamp(1), relationships('high'));
-    assert.match(summaryEvidence(group(tied)).reason, /Conflicting timestamps/);
-    assert.match(summaryScanProblem(analyze(tied, 0)), /Conflicting timestamps/);
+test('compatible timestamp ties retain disjoint facts and raw references', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low');
+    data.entries[2].content = block(stamp(1), '- Relationships=\n  - Alex= role=partner');
+    const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Lena');
+    assert.equal(g.tieGroups.length, 1);
+    assert.equal(g.tieGroups[0].status, 'compatible');
+    assert.deepEqual(g.tieGroups[0].conflicts, []);
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.deepEqual(g.current.map(fact => [fact.counterpart, fact.property, fact.value]).sort(), [
+        ['Alex', 'role', 'partner'], ['Marcus', 'trust', 'low'],
+    ]);
+    const built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    assertTieReferences(built.state);
+    assert.deepEqual(built.state.updates.map(update => update.content),
+        [data.entries[1].content, data.entries[2].content]);
+    assert.deepEqual(built.state.updates.map(update => update.presentationPosition), [0, 1]);
+    assert.deepEqual(built.state.tieGroups[0].members.map(member => member.blockId), ['1:0', '2:0']);
+    assert.ok(built.state.tieGroups[0].members.every(member => !Object.hasOwn(member, 'content')));
+    assert.equal(summaryScanProblem(scan), '');
+});
+test('timestamp value conflicts carry complete raw evidence without a presentation-order winner', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low\n- Beliefs= Keep one');
+    data.entries[2].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=high\n- Beliefs= Keep two');
+    const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Lena');
+    assert.equal(g.tieGroups.length, 1);
+    assert.equal(g.tieGroups[0].status, 'value-conflict');
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.ok(g.current.every(fact => fact.property !== 'trust'));
+    const built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    assertTieReferences(built.state);
+    assert.deepEqual(built.state.updates.map(update => update.content),
+        [data.entries[1].content, data.entries[2].content]);
+    assert.deepEqual(built.state.tieGroups[0].conflicts[0].values.map(value => value.value), ['low', 'high']);
+    assert.equal(summaryScanProblem(scan), '');
+    assert.match(generationMessages(built.state)[0].content, /tieGroups/);
+    assert.match(generationMessages(built.state)[0].content, /strictly greater parsed timestamp/);
+    const value = proposal(built.state);
+    assert.match(validationMessages(built.state, value)[0].content, /presentationPosition/);
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(value), built.state));
+    const missingReason = structuredClone(value);
+    missingReason.coverage.find(item => item.id === 'update:2').reason = '';
+    assert.throws(() => parseSummaryProposal(JSON.stringify(missingReason), built.state), /coverage/);
+    for (const mutate of [
+        changed => changed.tieGroups[0].members.pop(),
+        changed => { changed.tieGroups[0].members[0].rawSourceId = 'update:999'; },
+        changed => { changed.tieGroups[0].status = 'unresolved'; },
+        changed => { changed.blocks.find(block => block.uid === 2).content = 'tampered'; },
+    ]) {
+        const changed = structuredClone(g);
+        mutate(changed);
+        assert.match(summaryEvidence(changed).reason, /timestamp tie metadata|raw summary evidence/i);
+    }
+});
+test('unresolved timestamp ties keep carry-raw members available to summary', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low\n    continued text');
+    data.entries[2].content = block(stamp(1), '- Relationships=\n  - Alex= role=partner');
+    const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Lena');
+    assert.equal(g.tieGroups[0].status, 'unresolved');
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.ok(g.carryableIssues.some(issue => issue.code === 'ambiguous-multiline'));
+    assert.equal(g.current.length, 0);
+    const built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    assertTieReferences(built.state);
+    assert.deepEqual(built.state.updates.map(update => update.content),
+        [data.entries[1].content, data.entries[2].content]);
+    assert.deepEqual(built.state.tieGroups[0].members.map(member =>
+        [member.uid, member.complete, member.unparsed]), [[1, false, true], [2, true, false]]);
+    const flagged = built.state.updates.find(update => update.uid === 1);
+    assert.equal(flagged.unparsed, true);
+    assert.ok(flagged.issues.some(issue => issue.code === 'ambiguous-multiline'
+        && issue.summaryDisposition === 'carry-raw'));
+    assert.equal(summaryScanProblem(scan), '');
+});
+test('invalid timestamps and malformed-structure blockers remain fatal with carry-raw evidence', () => {
+    const invalid = fixture();
+    invalid.entries[2].content = block('2025-07-12T25:02', relationships('high'));
+    assert.match(summaryEvidence(group(invalid)).reason, /Invalid timestamp/);
     const malformed = boundaryFixture();
     malformed.entries[1].content = block(stamp(1),
         '- Relationships=\n  - Marcus= background=shared text; trust=low\n    continued text\n  - broken row\n- Beliefs= Keep this qualification');

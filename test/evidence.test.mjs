@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, parseUpdateBlocks } from '../analysis.js';
+import { ANALYSIS_VERSION, analyze, parseUpdateBlocks } from '../analysis.js';
 import { evidence, questions } from '../decision.js';
 import { protectionReasons } from '../review.js';
 import { validateSummaryContent } from '../summary.js';
@@ -315,24 +315,197 @@ test('identity failures remain fatal and invalidate raw coverage', () => {
     assert.equal(g.carryableIssues.length, 0);
 });
 
-test('timestamp ties and invalid timestamps stay fatal even when raw text is complete', () => {
+test('compatible timestamp ties preserve raw references and allow disjoint witnesses', () => {
+    const first = block(1, '- Relationships=\n  - Marcus= trust=low');
+    const second = block(2, '- Relationships=\n  - Marcus= trust=medium');
+    const third = block(2, '- Relationships=\n  - Alex= role=partner').replace('10:02', '10:02:00');
+    const g = group(book(first, second, third));
+    const expectedTime = Date.parse('2025-01-01T10:02Z');
+    assert.equal(ANALYSIS_VERSION, '5.4');
+    assert.equal(g.problem, '');
+    assert.equal(g.assessmentProblem, '');
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.equal(g.tieGroups.length, 1);
+    const tie = g.tieGroups[0];
+    assert.equal(tie.id, `tie:${JSON.stringify(['Synthetic', expectedTime])}`);
+    assert.equal(tie.timestampMs, expectedTime);
+    assert.equal(tie.timestamp, '2025-01-01T10:02:00.000Z');
+    assert.equal(tie.status, 'compatible');
+    assert.deepEqual(tie.conflicts, []);
+    assert.deepEqual(tie.members.map(member => [member.uid, member.blockId,
+        member.presentationPosition, member.rawSourceId, member.timestamp]), [
+        [2, '2:0', 0, 'update:2', '2025-01-01T10:02'],
+        [3, '3:0', 1, 'update:3', '2025-01-01T10:02:00'],
+    ]);
+    assert.ok(tie.members.every(member => member.complete && !member.unparsed));
+    for (const member of tie.members) {
+        const canonical = g.blocks.filter(block => block.blockId === member.blockId);
+        assert.equal(canonical.length, 1);
+        assert.equal(canonical[0].content, member.uid === 2 ? second : third);
+        assert.equal(canonical[0].segments.map(segment => segment.raw).join(''), canonical[0].content);
+        const source = g.evidenceSources.find(candidate => candidate.coverageId === member.rawSourceId);
+        assert.ok(source);
+        assert.equal(source.blocks.filter(block => block.blockId === member.blockId).length, 1);
+    }
+    assert.deepEqual(g.current.map(fact => [fact.counterpart, fact.property, fact.value, fact.uid]), [
+        ['Marcus', 'trust', 'medium', 2],
+        ['Alex', 'role', 'partner', 3],
+    ]);
+    assert.equal(row(g, 1).reason, '');
+    assert.ok(row(g, 1).replacements.some(replacement => replacement.to.uid === 2));
+    assert.ok(!row(g, 1).protections.some(protection => protection.code === 'timestamp-value-conflict'
+        || protection.code === 'timestamp-tie-witness'));
+    assert.equal(g.rawEvidenceComplete, true);
+});
+
+test('identical timestamp values require an independent witness', () => {
     const tied = group(book(
         block(1, '- Relationships=\n  - Marcus= trust=low'),
-        block(1, '- Relationships=\n  - Marcus= trust=high'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
     ));
-    const tie = tied.issues.find(issue => issue.code === 'conflicting-timestamps');
-    assert.equal(tie.category, 'timestamp');
-    assert.equal(tie.carryable, false);
-    assert.equal(tie.summaryDisposition, 'block');
-    assert.deepEqual(new Set(tie.sourceUids), new Set([1, 2]));
-    assert.ok(tied.summaryBlockers.includes(tie));
-    assert.equal(tied.rawEvidenceComplete, true);
+    const tie = tied.tieGroups[0];
+    assert.equal(tie.status, 'compatible');
+    assert.deepEqual(tie.conflicts, []);
+    assert.deepEqual(tied.summaryBlockers, []);
+    assert.equal(tied.problem, '');
+    assert.equal(tied.current.length, 0);
+    assert.equal(tied.currentComplete, false);
+    for (const uid of [1, 2, 3]) {
+        const protections = row(tied, uid).protections.filter(protection =>
+            protection.code === 'timestamp-tie-witness');
+        assert.equal(protections.length, 2);
+        assert.ok(protections.every(protection => protection.blocksAssessment && protection.blocksWrite
+            && protection.summaryDisposition === 'assessment-only' && protection.tieId === tie.id));
+    }
+    assert.ok(row(tied, 1).protections.some(protection => protection.code === 'timestamp-tie-witness'
+        && protection.scope === 'dependency'));
+    assert.ok(row(tied, 2).protections.some(protection => protection.code === 'timestamp-tie-witness'
+        && protection.scope === 'entry' && protection.sourceUid === 2));
+    assert.match(row(tied, 1).assessmentProblem, /independent witness/);
+    const independent = group(book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable'),
+    ));
+    assert.equal(independent.current.find(fact => fact.property === 'trust').value, 'stable');
+    assert.equal(independent.current.find(fact => fact.property === 'trust').uid, 4);
+    assert.equal(independent.currentComplete, true);
+    assert.ok(independent.rows.every(candidate => !candidate.protections.some(protection =>
+        protection.code === 'timestamp-tie-witness')));
+    assert.ok(row(independent, 1).replacements.some(replacement => replacement.to.uid === 4));
+    assert.deepEqual(independent.summaryBlockers, []);
+});
+
+test('timestamp value conflicts are assessment-scoped and omit current values', () => {
+    const tied = group(book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=medium'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+    ));
+    const tie = tied.tieGroups[0];
+    assert.equal(tie.status, 'value-conflict');
+    assert.equal(tie.conflicts.length, 1);
+    assert.equal(tie.conflicts[0].counterpart, 'Marcus');
+    assert.equal(tie.conflicts[0].property, 'trust');
+    assert.deepEqual(tie.conflicts[0].values.map(value => [value.uid, value.value, value.presentationPosition]), [
+        [2, 'medium', 0],
+        [3, 'high', 1],
+    ]);
+    assert.equal(tied.current.length, 0);
+    assert.equal(tied.currentComplete, false);
+    assert.equal(tied.problem, '');
+    assert.equal(tied.assessmentProblem, '');
+    assert.deepEqual(tied.summaryBlockers, []);
+    for (const uid of [1, 2, 3]) {
+        const protections = row(tied, uid).protections.filter(protection =>
+            protection.code === 'timestamp-value-conflict');
+        assert.equal(protections.length, 2);
+        assert.ok(protections.every(protection => protection.blocksAssessment && protection.blocksWrite
+            && protection.summaryDisposition === 'assessment-only' && protection.tieId === tie.id
+            && protection.counterpart === 'Marcus' && protection.property === 'trust'));
+    }
+    assert.ok(row(tied, 1).protections.some(protection => protection.code === 'timestamp-value-conflict'
+        && protection.scope === 'dependency'));
+    assert.ok(row(tied, 2).protections.some(protection => protection.code === 'timestamp-value-conflict'
+        && protection.scope === 'entry' && protection.sourceUid === 2));
+    assert.match(row(tied, 1).assessmentProblem, /Conflicting values at equal timestamp/);
+    const newer = group(book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=medium'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable'),
+    ));
+    assert.equal(newer.current.find(fact => fact.property === 'trust').value, 'stable');
+    assert.equal(newer.current.find(fact => fact.property === 'trust').uid, 4);
+    assert.ok(row(newer, 1).protections.some(protection => protection.code === 'timestamp-value-conflict'));
+    assert.deepEqual(newer.summaryBlockers, []);
+});
+
+test('unresolved timestamp ties retain raw members without current winners', () => {
+    const complete = block(1, '- Relationships=\n  - Marcus= trust=high');
+    const unresolved = block(1, '- Relationships=\n  - Marcus= trust=low\n    continued text');
+    const g = group(book(complete, unresolved));
+    const tie = g.tieGroups[0];
+    assert.equal(tie.status, 'unresolved');
+    assert.deepEqual(tie.conflicts, []);
+    assert.deepEqual(tie.members.map(member => [member.uid, member.complete, member.unparsed]), [
+        [1, true, false],
+        [2, false, true],
+    ]);
+    assert.equal(g.current.length, 0);
+    assert.equal(g.currentComplete, false);
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.deepEqual(g.carryableIssues.map(issue => issue.code), ['ambiguous-multiline']);
+    assert.equal(g.rawEvidenceComplete, true);
+    assert.equal(g.blocks.find(block => block.blockId === '1:0').content, complete);
+    assert.equal(g.blocks.find(block => block.blockId === '2:0').content, unresolved);
+    for (const block of g.blocks)
+        assert.equal(block.segments.map(segment => segment.raw).join(''), block.content);
+    assert.ok(row(g, 1).reason);
+    assert.ok(row(g, 2).reason);
+});
+
+test('recent protection includes every block at the cutoff timestamp', () => {
+    const g = group(book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=medium'),
+        block(2, '- Relationships=\n  - Alex= role=partner'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable'),
+    ), 'Synthetic', 2);
+    for (const uid of [2, 3, 4])
+        assert.ok(row(g, uid).protections.some(protection => protection.code === 'recent-update'));
+    assert.ok(!row(g, 1).protections.some(protection => protection.code === 'recent-update'));
+});
+
+test('invalid recent values retain the default protection window', () => {
+    const data = book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=medium'),
+        block(2, '- Relationships=\n  - Alex= role=partner'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable'),
+    );
+    const recentUids = recent => analyze(data, recent).groups[0].rows
+        .filter(candidate => candidate.protections.some(protection => protection.code === 'recent-update'))
+        .map(candidate => candidate.entry.uid).sort((a, b) => a - b);
+    const expected = recentUids(2);
+    assert.deepEqual(expected, [2, 3, 4]);
+    assert.deepEqual(recentUids(0), []);
+    assert.deepEqual(recentUids(undefined), expected);
+    for (const invalid of [-1, 1.5, NaN, Infinity, -Infinity, '2', null, true, {}, 2n])
+        assert.deepEqual(recentUids(invalid), expected, `recent=${String(invalid)}`);
+});
+
+test('invalid timestamps remain fatal when raw text is complete', () => {
     const invalid = group(book(block(1), block(2).replace('10:02', '25:02')));
     const invalidIssue = invalid.issues.find(issue => issue.code === 'invalid-timestamp');
     assert.equal(invalidIssue.category, 'timestamp');
     assert.equal(invalidIssue.carryable, false);
     assert.ok(invalid.summaryBlockers.includes(invalidIssue));
+    assert.equal(invalid.tieGroups.length, 0);
     assert.equal(invalid.rawEvidenceComplete, true);
+    assert.equal(invalid.currentComplete, false);
     assert.equal(evidence(invalid, row(invalid, 1), [1]), null);
 });
 
