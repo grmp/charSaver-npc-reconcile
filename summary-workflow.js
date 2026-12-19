@@ -19,17 +19,30 @@ export function activationValues(entry) {
         && entry[field] !== undefined).map(field => [field, entry[field]]));
 }
 
-export function activationTemplate(group, state) {
+export function activationTemplate(group, state, override = null) {
     const rows = [...group.summaries, ...group.rows];
     ensure(rows.length, 'Summary activation template missing');
-    const values = rows.map(row => canonical(validateActivation(row.entry)));
-    ensure(values.every(value => value === values[0]),
-        'Conflicting activation settings across summary sources');
-    const previous = group.summaries[0];
-    const uid = previous?.entry.uid ?? state.updates.at(-1).uid;
-    const entry = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
-    ensure(entry, 'Summary activation template missing');
-    return { uid, entry };
+    if (override === null) {
+        const values = rows.map(row => canonical(validateActivation(row.entry)));
+        ensure(values.every(value => value === values[0]),
+            'Conflicting activation settings across summary sources');
+        const previous = group.summaries[0];
+        const uid = previous?.entry.uid ?? state.updates.at(-1).uid;
+        const entry = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
+        ensure(entry, 'Summary activation template missing');
+        return { uid, entry };
+    }
+    ensure(typeof override === 'object' && !Array.isArray(override)
+        && override.kind === 'activation-template' && Number.isSafeInteger(override.uid)
+        && override.confirmed === true, 'Invalid activation template override');
+    const sources = activationSources(group);
+    const selected = sources.find(source => source.uid === override.uid);
+    ensure(selected, 'Activation template override UID is not a summary source');
+    const sourceFingerprint = canonical(sources.map(({ uid, values }) => ({ uid, values })));
+    ensure(!Object.hasOwn(override, 'sourceFingerprint') || override.sourceFingerprint === sourceFingerprint,
+        'Summary activation template changed. Generate and approve again.');
+    return { uid: selected.uid, entry: selected.row.entry,
+        override: { kind: 'activation-template', uid: selected.uid, confirmed: true, sourceFingerprint } };
 }
 
 export const encodeLiteral = value => String(value).replace(/\\(?=[{}|])/g, '\\\\');
@@ -54,13 +67,45 @@ export function validateActivation(entry) {
     return values;
 }
 
+export function activationSources(group) {
+    return [...group.summaries, ...group.rows].map(row => ({
+        row, uid: row.entry.uid, values: validateActivation(row.entry),
+    }));
+}
+
+export function activationConflictFields(group) {
+    const sources = activationSources(group), conflicting = [];
+    for (const field of activationFields) {
+        const marks = new Set(sources.map(({ values }) => Object.hasOwn(values, field)
+            ? 'value:' + canonical(values[field]) : 'missing'));
+        if (marks.size > 1) conflicting.push(field);
+    }
+    return conflicting.sort();
+}
+
+const overrideMark = override => override
+    ? { kind: override.kind, uid: override.uid, confirmed: override.confirmed } : null;
+const rawOverrideKeys = ['kind', 'uid', 'blockId', 'confirmed'];
+const rawOverrideMarks = state => {
+    const overrides = state.approvedRawOverrides ?? [];
+    ensure(Array.isArray(overrides) && overrides.every(override => override && typeof override === 'object'
+        && !Array.isArray(override) && Object.keys(override).every(key => rawOverrideKeys.includes(key))
+        && override.kind === 'malformed-raw' && Number.isSafeInteger(override.uid)
+        && typeof override.blockId === 'string' && override.blockId && override.confirmed === true),
+    'Invalid raw summary override');
+    return overrides.map(override => ({ kind: override.kind, uid: override.uid,
+        blockId: override.blockId, confirmed: true }));
+};
+
 export async function createSummaryBatch(scope, group, state, content, template) {
-    const expected = activationTemplate(group, state);
+    const rawOverrides = rawOverrideMarks(state);
+    const expected = activationTemplate(group, state, template.override);
     ensure(expected.uid === template.uid
-        && canonical(activationValues(expected.entry)) === canonical(activationValues(template.entry)),
+        && canonical(activationValues(expected.entry)) === canonical(activationValues(template.entry))
+        && canonical(overrideMark(expected.override)) === canonical(overrideMark(template.override)),
     'Summary activation template changed or conflicts with another source');
     const rows = [...group.summaries, ...group.rows];
-    return {
+    const batch = {
         id: crypto.randomUUID(), time: new Date().toISOString(), book: scope.book,
         kind: 'summary', status: 'pending', summaryUid: null,
         evidenceMark: await hash(state), contentHash: await hash(content),
@@ -71,6 +116,10 @@ export async function createSummaryBatch(scope, group, state, content, template)
             status: 'pending', reason: 'Summary compaction · Validated', replacements: [],
         }))),
     };
+    if (expected.override)
+        batch.activationOverride = { kind: 'activation-template', uid: expected.uid, confirmed: true };
+    if (rawOverrides.length) batch.rawOverrides = rawOverrides;
+    return batch;
 }
 
 async function writeField(expected, uid, field, value, io, item, status = 'writing') {
@@ -86,6 +135,14 @@ async function writeField(expected, uid, field, value, io, item, status = 'writi
 
 export async function applySummary({ batch, name, state, content, template, data, io }) {
     ensure(batch.kind === 'summary' && batch.status === 'pending' && batch.summaryUid === null);
+    const journaled = batch.activationOverride ?? null, requested = template.override ?? null;
+    ensure(Boolean(journaled) === Boolean(requested)
+        && (!journaled || (journaled.kind === 'activation-template' && requested.kind === 'activation-template'
+            && journaled.uid === requested.uid && journaled.confirmed === true && requested.confirmed === true)),
+    'Summary activation override changed. Generate and approve again.');
+    const requestedRaw = rawOverrideMarks(state), journaledRaw = batch.rawOverrides ?? [];
+    ensure(Array.isArray(journaledRaw) && canonical(journaledRaw) === canonical(requestedRaw),
+        'Summary raw override changed. Generate and approve again.');
     const values = validateActivation(template.entry);
     ensure(await hash(state) === batch.evidenceMark && await hash(content) === batch.contentHash
         && await hash(activationValues(template.entry)) === batch.templateHash,
@@ -154,8 +211,20 @@ export async function applySummary({ batch, name, state, content, template, data
     } finally { io.persist(); }
 }
 
+export const summaryIdentityProblem = scan => scan.invalid.length
+    ? 'Unresolved update identity in this book' : '';
+
+export function summaryGroup(scan, name) {
+    const problem = summaryIdentityProblem(scan);
+    ensure(!problem, problem);
+    const group = scan.groups.find(candidate => candidate.name === name);
+    ensure(group, 'Summary evidence unavailable');
+    return group;
+}
+
 export function summaryScanProblem(scan) {
-    if (scan.invalid.length) return 'Unresolved update identity in this book';
+    const identityProblem = summaryIdentityProblem(scan);
+    if (identityProblem) return identityProblem;
     for (const group of scan.groups) {
         const problem = summaryBlockerReason(group);
         if (problem) return problem;

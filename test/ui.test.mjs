@@ -251,3 +251,32 @@ test('automatic assessment checks shrink affected sets, keep stable NPC sets and
     assert.equal(needsAssessment([c]),false);
     assert.equal(selectionSets(groups,ui.selected).length,0);
 });
+
+test('summary actions stay disabled for book-wide identity and activation validation errors',()=>{
+    const renderSummary = scan => {
+        const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+        globalThis.document = ui;
+        renderReview({scan,main,footer,label,selected:new Set(),writable:false,configured:false,
+            usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+        return main;
+    };
+    const invalid = structuredClone(data);
+    invalid.entries[1].content = invalid.entries[1].content.replace('  - M= trust=1',
+        '  - M= trust=1\n  - broken row');
+    invalid.entries[9] = entry(9,'<npc_update name="Other" timestamp="2025-01-01T10:09">\n'
+        + '- Relationships=\n  - M= trust=high\n</npc_update>\noutside');
+    const identity = renderSummary(analyze(invalid,1));
+    assert.ok(identity.tree.some(element=>element.textContent==='Unresolved update identity in this book'));
+    assert.equal(identity.tree.find(element=>element.textContent==='Create summary').disabled,true);
+    const raw = identity.tree.find(element=>element.textContent==='Overwrite with selected raw blocks');
+    const box = identity.tree.find(element=>element.rawTarget?.blockId==='1:0');
+    assert.ok(raw && box);
+    box.checked = true;
+    box.onchange();
+    assert.equal(raw.disabled,true);
+    const unsupported = structuredClone(data);
+    unsupported.entries[1].order = {};
+    const activation = renderSummary(analyze(unsupported,1));
+    assert.ok(activation.tree.some(element=>element.textContent==='Unsupported activation value'));
+    assert.equal(activation.tree.find(element=>element.textContent==='Create summary').disabled,true);
+});

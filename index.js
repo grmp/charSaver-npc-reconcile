@@ -4,7 +4,7 @@ import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, summaryEvidence, summaryRequestLimit } from './summary.js';
-import { activationTemplate, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
 import { button, el, renderReview, renderSummaryProposal } from './review.js';
@@ -519,13 +519,27 @@ function start() {
                 + ' entries ready for confirmation.';
             if (!selected.size) notice = 'Automatic assessment checks finished. No selected entries passed.';
         }
-        async function compact(group) {
+        async function compact(group, activationOverride = null, rawOverrides = []) {
             ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
                 'Resolve the unresolved summary batch in History before generating another summary.');
-            const built = summaryEvidence(group, settings.summaryInputLimit);
+            group = summaryGroup(analyze(task.data, settings.recent), group.name);
+            const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides);
             ensure(!built.reason, built.reason || 'Summary evidence unavailable');
             ensure(summaryConfigured(), 'Set up a summary connection profile first.');
-            const template = activationTemplate(group, built.state);
+            const template = activationTemplate(group, built.state, activationOverride);
+            if (activationOverride) {
+                const fields = activationConflictFields(group);
+                if (!confirm('Overwrite the activation template for the new summary only with UID ' + template.uid
+                    + '?\nConflicting fields: ' + (fields.join(', ') || 'none')
+                    + '\nExisting source entries will not be rewritten. Other protections remain active.')) return;
+            }
+            const approvedRaw = built.rawOverrides ?? [];
+            if (approvedRaw.length) {
+                const targets = approvedRaw.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ');
+                if (!confirm('Overwrite the malformed relationship blocker for summary generation only with unchanged raw evidence?'
+                    + '\nSelected ' + targets
+                    + '\nThe blocks will not be treated as parsed facts. Source text and normal assessment/deactivation protections remain unchanged. Other blockers remain active.')) return;
+            }
             if (!confirm('Generate and independently validate a summary for ' + group.name + ' with up to '
                 + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.')) return;
             step(1);
@@ -538,18 +552,27 @@ function start() {
                 maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout }, signal);
             progress.value = 2;
             await task.check();
-            proposal = { group, state: built.state, result, template };
+            proposal = { group, state: built.state, result, template, rawOverrides: approvedRaw };
             notice = 'Summary validated. Review the diff before applying.';
         }
         async function applyProposal() {
             ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
             ensure(!unresolvedSummaryBatches(log.history, scope.book).length,
                 'Resolve the unresolved summary batch in History before writing.');
-            const { group, state, result, template } = proposal;
+            const { group, state, result, template, rawOverrides = [] } = proposal;
             const sourceUids = [...group.summaries, ...group.rows].map(row => row.entry.uid);
+            const conflictFields = template.override ? activationConflictFields(group) : [];
+            const overrideText = template.override
+                ? '\nActivation override for the new summary only: UID ' + template.uid
+                    + '. Conflicting fields: ' + (conflictFields.join(', ') || 'none')
+                    + '. Existing source activation values are not rewritten.' : '';
+            const rawText = rawOverrides.length
+                ? '\nRaw-evidence overrides used for generation only: '
+                    + rawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
+                    + '. Source text and normal assessment protections are unchanged.' : '';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
                 + 'Activation settings are copied from UID ' + template.uid + '. Estimated new summary size ~'
-                + Math.ceil(result.content.length / 4) + ' tokens.';
+                + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText;
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
                 + '\nConfirm no other session or editor is writing this book.')) return false;
             progress.hidden = false;
@@ -559,12 +582,19 @@ function start() {
             await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                 ensure(lock, 'Another tab is reconciling this book.');
                 await task.check();
-                const current = analyze(task.data, settings.recent).groups.find(candidate => candidate.name === group.name);
-                const rebuilt = summaryEvidence(current, settings.summaryInputLimit);
+                const currentScan = analyze(task.data, settings.recent);
+                const current = summaryGroup(currentScan, group.name);
+                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides);
+                ensure(!rebuilt.reason, rebuilt.reason || 'Summary evidence unavailable');
+                ensure(canonical(rebuilt.rawOverrides ?? []) === canonical(rawOverrides),
+                    'Summary raw override changed. Generate and approve again.');
                 ensure(rebuilt.state && canonical(rebuilt.state) === canonical(state),
                     'Summary evidence changed. Generate and approve again.');
-                const currentTemplate = activationTemplate(current, rebuilt.state);
-                ensure(currentTemplate.uid === template.uid, 'Summary activation template changed.');
+                const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null);
+                ensure(currentTemplate.uid === template.uid
+                    && canonical(activationValues(currentTemplate.entry)) === canonical(activationValues(template.entry))
+                    && canonical(currentTemplate.override ?? null) === canonical(template.override ?? null),
+                'Summary activation template changed. Generate and approve again.');
                 const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);
                 log.history.push(batch);
                 task.writing = true;
@@ -606,7 +636,10 @@ function start() {
                     notify('Manual resolution acknowledged. Run a fresh scan before writing.');
                     return;
                 }
-                if (choice?.type === 'summary') { await compact(choice.group); continue; }
+                if (choice?.type === 'summary') {
+                    await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
+                    continue;
+                }
                 if (choice === 'applySummary') { if (await applyProposal()) return; continue; }
                 if (proposal && choice === 'review') { proposal = null; continue; }
                 if (choice === 'history' || choice === 'review') { historyMode = choice === 'history'; continue; }

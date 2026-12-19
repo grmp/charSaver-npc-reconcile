@@ -1,7 +1,7 @@
 import { estimate } from './analysis.js';
 import { scoreFailures } from './decision.js';
-import { DEFAULT_SUMMARY_INPUT_LIMIT, summaryEvidence } from './summary.js';
-import { activationTemplate } from './summary-workflow.js';
+import { DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence } from './summary.js';
+import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 
 export function el(parent, tag, text = '', cls = '') {
@@ -156,12 +156,22 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         const section = el(main, 'section', '', 'nr-summary-section');
         el(section, 'h3', 'Summary compaction');
         el(section, 'p', 'Merge the profile, any active summary and every active regular update. Generation and validation require two paid requests per NPC; writes need separate confirmation.', 'nr-help');
+        const identityProblem = summaryIdentityProblem(scan);
+        if (identityProblem) el(section, 'div', identityProblem, 'nr-reason');
         for (const group of scan.groups) {
             const built = summaryEvidence(group, summaryInputLimit);
-            let template, reason = built.reason;
-            if (!reason) {
+            let template, reason = identityProblem || built.reason, activationError = '';
+            let sources = [], conflictFields = [];
+            try {
+                sources = activationSources(group);
+                conflictFields = activationConflictFields(group);
+            } catch (error) {
+                activationError = error.message;
+                sources = []; conflictFields = [];
+            }
+            if (!reason && !activationError) {
                 try { template = activationTemplate(group, built.state); }
-                catch (error) { reason = error.message; }
+                catch (error) { activationError = reason = error.message; }
             }
             const row = el(section, 'div', '', 'nr-summary-row');
             const info = el(row, 'div');
@@ -172,9 +182,81 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             el(info, 'div', 'Source UIDs ' + group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
             if (template) el(info, 'div', 'Activation template UID ' + template.uid, 'nr-help');
             if (reason) el(info, 'div', reason, 'nr-reason');
+            if (activationError && activationError !== reason)
+                el(info, 'div', activationError, 'nr-reason');
             const action = button(row, previous ? 'Update summary' : 'Create summary',
                 () => choose({ type: 'summary', group }), 'nr-primary');
-            action.disabled = !summaryWritable || !summaryConfigured || Boolean(reason) || Boolean(writeBlocked);
+            action.disabled = !summaryWritable || !summaryConfigured
+                || Boolean(reason || activationError) || Boolean(writeBlocked);
+            let activationSelector = null, activationOverwrite = null, rawOverwrite = null;
+            const rawBoxes = [], overrideReason = el(row, 'div', '', 'nr-reason');
+            overrideReason.hidden = true;
+            const selectedActivation = () => {
+                if (!activationSelector?.value) return null;
+                const uid = Number(activationSelector.value);
+                return Number.isSafeInteger(uid) ? { kind: 'activation-template', uid, confirmed: true } : null;
+            };
+            const selectedRaw = () => rawBoxes.filter(box => box.checked).map(box => ({
+                kind: 'malformed-raw', uid: box.rawTarget.uid, blockId: box.rawTarget.blockId,
+                confirmed: true, issues: structuredClone(box.rawTarget.issues),
+            }));
+            const chooseOverrides = () => {
+                const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
+                if (!activationOverride && !rawOverrides.length) return;
+                choose({ type: 'summary', group, activationOverride, rawOverrides });
+            };
+            const refreshOverrides = () => {
+                const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
+                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides);
+                let previewReason = identityProblem || preview.reason || '';
+                if (!previewReason) {
+                    try { activationTemplate(group, preview.state, activationOverride); }
+                    catch (error) { previewReason = error.message; }
+                }
+                const unavailable = !summaryWritable || !summaryConfigured || Boolean(writeBlocked);
+                if (activationOverwrite)
+                    activationOverwrite.disabled = unavailable || !activationOverride || Boolean(previewReason);
+                if (rawOverwrite)
+                    rawOverwrite.disabled = unavailable || !rawOverrides.length || Boolean(previewReason);
+                overrideReason.textContent = (activationOverride || rawOverrides.length) && previewReason
+                    ? previewReason : '';
+                overrideReason.hidden = !overrideReason.textContent;
+            };
+            if (conflictFields.length) {
+                const override = el(row, 'div', '', 'nr-summary-override');
+                el(override, 'div', 'Conflicting activation fields: ' + conflictFields.join(', '), 'nr-reason');
+                activationSelector = el(override, 'select', '', 'text_pole');
+                activationSelector.setAttribute('aria-label', 'Activation template for ' + group.name);
+                const placeholder = el(activationSelector, 'option', 'Select template UID');
+                placeholder.value = '';
+                for (const source of sources) {
+                    const option = el(activationSelector, 'option', 'UID ' + source.uid);
+                    option.value = String(source.uid);
+                }
+                activationSelector.value = '';
+                activationOverwrite = button(override, 'Overwrite with selected template', chooseOverrides, 'nr-primary');
+                activationSelector.onchange = refreshOverrides;
+                el(override, 'small', 'Only the new summary uses this template. Existing source entries are not rewritten. Selections on both override panels are combined; other blockers remain active.', 'nr-help');
+            }
+            const rawTargets = malformedRawTargets(group);
+            if (rawTargets.length) {
+                const override = el(row, 'div', '', 'nr-summary-override');
+                el(override, 'div', 'Malformed relationship blocks:', 'nr-reason');
+                for (const target of rawTargets) {
+                    const label = el(override, 'label', '', 'nr-help');
+                    const box = el(label, 'input');
+                    box.type = 'checkbox';
+                    box.value = target.blockId;
+                    box.rawTarget = target;
+                    box.onchange = refreshOverrides;
+                    rawBoxes.push(box);
+                    el(label, 'span', ' UID ' + target.uid + ' · Block ' + target.blockId
+                        + ' · ' + target.issues.length + ' malformed issue(s)');
+                }
+                rawOverwrite = button(override, 'Overwrite with selected raw blocks', chooseOverrides, 'nr-primary');
+                el(override, 'small', 'Summary generation only: selected blocks remain unchanged raw evidence, not parsed facts. Source text and normal assessment protections are unchanged. Selections on both override panels are combined; other blockers remain active.', 'nr-help');
+            }
+            refreshOverrides();
             if (previous) {
                 const details = el(row, 'details');
                 el(details, 'summary', 'Current summary');
@@ -299,6 +381,13 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
         + state.updates.reduce((total, update) => total + update.content.length, 0);
     el(main, 'p', 'Estimated input text: ~' + Math.ceil(before / 4) + ' → ~'
         + estimate(result.content) + ' tokens · Activation template UID ' + template.uid, 'nr-help');
+    if (template.override)
+        el(main, 'p', 'Activation override: only the new summary uses UID ' + template.uid
+            + '. Existing source activation values are not rewritten.', 'nr-reason');
+    if (state.approvedRawOverrides?.length)
+        el(main, 'p', 'Raw-evidence overrides: '
+            + state.approvedRawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
+            + '. Used only during summary generation as unchanged raw evidence, not parsed facts. Source text and normal assessment protections are unchanged.', 'nr-reason');
     el(main, 'h4', 'Coverage');
     const list = el(main, 'div', '', 'nr-coverage');
     for (const item of result.coverage)
