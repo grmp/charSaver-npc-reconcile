@@ -1,5 +1,5 @@
 import { analyze, canonical, hash } from './analysis.js';
-import { assess, evidence, scoreProblem } from './decision.js';
+import { assess, evidence, scoreProblem, settled } from './decision.js';
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const ids = rows => rows.map(r => r.entry.uid).sort((a,b) => a-b);
@@ -30,20 +30,69 @@ export async function carryDecisions(previous, scan) {
         if (!old || old.mark !== mark.mark || canonical(mark.candidates) !== canonical(old.candidates)) continue;
         for (const row of group.candidates) {
             const decision = old.decisions[row.entry.uid];
-            if (decision) { row.decision = decision; reused++; }
+            if (decision) { row.decision = decision; row.reused = true; reused++; }
         }
     }
     return reused;
 }
 
-export async function evaluate(group, rows, config, signal, check, report, request) {
+// A concluded decision is final for its exact removal set; inconclusive results may be retried.
+export function reusable(row, removals) {
+    return !!row.decision && settled(row.decision.scores)
+        && canonical(row.decision.removals) === canonical(removals);
+}
+
+export function emptyAssessment(book) {
+    return { book, groups: new Map() };
+}
+
+export async function recordAssessment(store, book, group) {
+    if (store.book !== book) { store.book = book; store.groups.clear(); }
+    store.groups.set(group.name, await assessmentMark(group));
+    return store;
+}
+
+export function pruneAssessment(store, book, scan) {
+    if (!store || store.book !== book) return;
+    const names = new Set(scan.groups.map(group => group.name));
+    for (const name of [...store.groups.keys()]) if (!names.has(name)) store.groups.delete(name);
+}
+
+// Only concluded decisions persist; NPC names stay inert Map keys, never object keys.
+export function serializeAssessment(store) {
+    if (!store) return null;
+    const groups = [];
+    for (const [name, mark] of store.groups)
+        groups.push([name, { mark: mark.mark, candidates: mark.candidates,
+            decisions: Object.fromEntries(Object.entries(mark.decisions).filter(([, d]) => settled(d?.scores))) }]);
+    return { book: store.book, groups };
+}
+
+export function parseAssessment(data) {
+    if (!data || typeof data.book !== 'string' || !Array.isArray(data.groups)) return null;
+    const groups = new Map();
+    for (const entry of data.groups) {
+        const [name, mark] = Array.isArray(entry) ? entry : [];
+        if (typeof name !== 'string' || !mark || typeof mark !== 'object' || Array.isArray(mark)
+            || typeof mark.mark !== 'string' || !Array.isArray(mark.candidates)
+            || !mark.candidates.every(Number.isSafeInteger)
+            || !mark.decisions || typeof mark.decisions !== 'object' || Array.isArray(mark.decisions)) continue;
+        groups.set(name, mark);
+    }
+    return { book: data.book, groups };
+}
+
+export async function evaluate(group, rows, config, signal, check, report, request, { force = false, record = null } = {}) {
     const removals = ids(rows);
     for (const row of rows) {
         await check();
+        if (!force && reusable(row, removals)) continue;
         report(row);
         const decision = await assess(config, evidence(group, row, removals), signal, request);
         await check();
         row.decision = { ...decision, removals };
+        row.reused = false;
+        if (record) await record(group);
     }
 }
 
@@ -69,7 +118,7 @@ export async function settleSelection(groups, selected, checkGroup, startRound =
     let round = 0;
     for (let sets = selectionSets(groups, selected); sets.length; sets = selectionSets(groups, selected)) {
         round++;
-        startRound(round, sets.reduce((total, [, rows]) => total + rows.length, 0));
+        startRound(round, sets.reduce((total, [, rows]) => total + rows.filter(row => !reusable(row, ids(rows))).length, 0));
         for (const [group, rows] of sets) {
             await checkGroup(group, rows, round);
             for (const row of rows) {

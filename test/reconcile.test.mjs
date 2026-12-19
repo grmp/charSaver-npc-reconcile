@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { analyze, resolveBook, canonical } from '../analysis.js';
-import { assess, evidence, questions, connection } from '../decision.js';
-import { hostIO, observe } from '../host.js';
-import { apply, assessmentMark, carryDecisions, createBatch, eligible, evaluate, Gate, lockChat, needsAssessment, restorable, chatScanDecision } from '../workflow.js';
+import { assess, evidence, questions, connection, settled } from '../decision.js';
+import { exportHistory, hostIO, observe } from '../host.js';
+import { apply, assessmentMark, carryDecisions, createBatch, eligible, emptyAssessment, evaluate, Gate, lockChat, needsAssessment, parseAssessment, recordAssessment, restorable, serializeAssessment, chatScanDecision } from '../workflow.js';
 
 const entry = (uid, content, disable = false) => ({ uid, content, disable, key: ['example'], comment: 'Entry ' + uid });
 const block = (n, fields = 'trust=high', name = 'Lena') =>
@@ -143,7 +143,11 @@ test('combined removals exclude each other from retained evidence, changed set r
         assert.equal(state.timeline.filter(b=>b.status==='proposed_removal').length,1);
     }
     assert.ok(g.candidates.every(r=>!eligible(r)));
+    // A concluded protection is final: automatic re-evaluation must not re-roll it.
     await evaluate(g,g.candidates,config,null,()=>{},()=>{},ok);
+    assert.ok(g.candidates.every(r=>!eligible(r)));
+    // Explicit reassessment forces a fresh check of the same set.
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},ok,{force:true});
     assert.equal(needsAssessment(g.candidates),false);
     assert.equal(needsAssessment(g.candidates.slice(1)),true);
 });
@@ -279,4 +283,89 @@ test('cancel between UIDs keeps verified ownership and never dispatches the next
     await assert.rejects(apply(f),/cancel/);
     assert.deepEqual(f.calls,[['1','true']]);
     assert.deepEqual(f.items.map(i=>i.status),['verified','pending']);
+});
+test('concluded decisions skip paid re-assessment, changed sets and force still check',async()=>{
+    const g = group(clean(),2);
+    let calls = 0;
+    const counting = async () => { calls++; return ok(); };
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,2);
+    // Same removal set: concluded decisions are reused, no new paid requests.
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,2);
+    // A changed set is a new question and must be assessed again.
+    await evaluate(g,g.candidates.slice(1),config,null,()=>{},()=>{},counting);
+    assert.equal(calls,3);
+    // Inconclusive results (transport failure) are retried.
+    const h = group(clean(),2);
+    await evaluate(h,h.candidates,config,null,()=>{},()=>{},async()=>({ok:false,status:503}));
+    assert.ok(h.candidates.every(r=>r.decision.reason && !settled(r.decision.scores)));
+    await evaluate(h,h.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,5);
+    // A concluded protection is final and never automatically re-rolled.
+    const f = group(clean(),2);
+    await evaluate(f,f.candidates,config,null,()=>{},()=>{},async()=>answer({uniqueInformation:{type:'noul',noul:.7}}));
+    await evaluate(f,f.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,5);
+    await evaluate(f,f.candidates,config,null,()=>{},()=>{},counting,{force:true});
+    assert.equal(calls,7);
+});
+test('incremental recording keeps finished decisions across an aborted pass',async()=>{
+    const data = clean();
+    const store = emptyAssessment('B');
+    const first = analyze(data,2);
+    let calls = 0, checks = 0;
+    await assert.rejects(evaluate(first.groups[0],first.groups[0].candidates,config,null,
+        () => { if (++checks > 2) throw Error('aborted'); }, () => {},
+        async () => { calls++; return ok(); },
+        { record: async group => { await recordAssessment(store,'B',group); } }),/aborted/);
+    assert.equal(calls,1);
+    const again = analyze(structuredClone(data),2);
+    assert.equal(await carryDecisions(store,again),1);
+    assert.ok(again.groups[0].candidates[0].reused);
+    // The carried row is skipped; only the missing row costs a request.
+    await evaluate(again.groups[0],again.groups[0].candidates,config,null,()=>{},()=>{},
+        async () => { calls++; return ok(); });
+    assert.equal(calls,2);
+});
+test('assessment store survives a settings roundtrip and persists only concluded decisions',async()=>{
+    const data = clean();
+    const store = emptyAssessment('B');
+    const scan = analyze(data,2);
+    await evaluate(scan.groups[0],scan.groups[0].candidates,config,null,()=>{},()=>{},ok,
+        { record: async group => { await recordAssessment(store,'B',group); } });
+    const restored = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))));
+    assert.equal(await carryDecisions(restored,analyze(structuredClone(data),2)),2);
+    const flaky = analyze(data,2);
+    await evaluate(flaky.groups[0],flaky.groups[0].candidates,config,null,()=>{},()=>{},
+        async()=>({ok:false,status:503}),{ record: async group => { await recordAssessment(store,'B',group); } });
+    const persisted = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))));
+    assert.deepEqual(Object.keys(persisted.groups.get('Lena').decisions),[]);
+    assert.equal(serializeAssessment(null),null);
+    assert.equal(parseAssessment(null),null);
+    assert.equal(parseAssessment({book:7,groups:[]}),null);
+    assert.equal(parseAssessment({book:'B',groups:'x'}),null);
+    assert.equal(parseAssessment({book:'B',groups:[['Lena',{mark:4}]]}).groups.size,0);
+});
+test('save verification honors the configured window',async()=>{
+    const data = clean();
+    const stored = structuredClone(data);
+    const context = () => ({ loadWorldInfo: async () => stored,
+        SlashCommandParser: { commands: { setentryfield: { callback: async () => {} } } } });
+    const scope = { book: 'B' };
+    const changed = structuredClone(data);
+    changed.entries[1].comment = 'changed';
+    const impatient = hostIO({ context, scope, read: async () => stored, guard() {}, persist() {}, progress() {}, verifyTimeout: .01 });
+    await assert.rejects(impatient.verify(changed),/could not be verified/);
+    const patient = hostIO({ context, scope, read: async () => stored, guard() {}, persist() {}, progress() {} });
+    await patient.verify(structuredClone(data));
+});
+test('history export contains only the selected book journal data',()=>{
+    const log = { history: [
+        { id: 'a', book: 'A', status: 'complete', items: [{ uid: 1, status: 'verified' }] },
+        { id: 'b', book: 'B', status: 'complete', items: [{ uid: 2, status: 'verified' }] }] };
+    const selected = JSON.parse(exportHistory(log,'A'));
+    assert.equal(selected.book,'A');
+    assert.deepEqual(selected.batches.map(b=>b.id),['a']);
+    assert.equal(JSON.parse(exportHistory(log)).batches.length,2);
 });
