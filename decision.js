@@ -40,10 +40,15 @@ export function evidence(group, row, removals) {
     const proposed = new Set(removals);
     if (!proposed.has(candidateUid)) return null;
     // Analysis traverses newest first. Reverse a copy so interleaved blocks keep their own story times.
-    const timeline = group.blocks.slice().reverse().map(({ uid, timestamp, content }) => ({
-        uid, timestamp, content,
-        status: uid === candidateUid ? 'candidate' : proposed.has(uid) ? 'proposed_removal' : 'retain',
-    }));
+    const timeline = [
+        ...group.blocks.slice().reverse().map(({ uid, timestamp, content }) => ({
+            uid, timestamp, content,
+            status: uid === candidateUid ? 'candidate' : proposed.has(uid) ? 'proposed_removal' : 'retain',
+        })),
+        ...(group.summaries || []).flatMap(summary => summary.blocks.map(({ timestamp, content }) => ({
+            uid: summary.entry.uid, timestamp, content, status: 'retain', summary: true,
+        }))),
+    ].sort((a, b) => Date.parse(a.timestamp + 'Z') - Date.parse(b.timestamp + 'Z'));
     return {
         npc: group.name, profile: group.profiles[0].content, candidateUid, timeline,
         survivingProperties: group.current, replacements: row.replacements,

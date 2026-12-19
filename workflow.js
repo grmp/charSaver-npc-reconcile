@@ -15,7 +15,7 @@ export function chatScanDecision(chat, previous, interval) {
 
 // Automatic scans reuse assessment results while a group's profile and update entries stay unchanged.
 export const assessmentMark = async group => ({
-    mark: await hash([group.profiles, group.rows.map(r => r.entry)]),
+    mark: await hash([group.profiles, group.rows.map(r => r.entry), (group.summaries || []).map(r => r.entry)]),
     candidates: group.candidates.map(r => r.entry.uid),
     decisions: Object.fromEntries(group.candidates.filter(r => r.decision)
         .map(r => [r.entry.uid, r.decision])),

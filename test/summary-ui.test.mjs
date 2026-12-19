@@ -1,0 +1,211 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { summaryComment } from '../analysis.js';
+
+class Element {
+    constructor(tag) {
+        this.tag = tag;
+        this.children = [];
+        this.value = this.textContent = '';
+        this.inert = this.disabled = this.hidden = false;
+    }
+    append(child) { this.children.push(child); child.parent = this; }
+    add(child) { this.append(child); }
+    replaceChildren(...children) { this.children = []; for (const child of children) this.append(child); }
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
+    addEventListener() {}
+    setAttribute() {}
+    showModal() { this.open = true; }
+    focus() {}
+    scrollIntoView() {}
+    get tree() { return [this, ...this.children.flatMap(child => child.tree)]; }
+}
+const body = new Element('body'), form = new Element('form'), input = new Element('textarea');
+body.append(form); form.append(input);
+const find = text => body.tree.find(element => element.textContent === text);
+const modal = () => body.tree.find(element => element.open);
+const document = { body, createElement: tag => new Element(tag),
+    querySelector: selector => selector === '#send_textarea' ? input : body,
+    querySelectorAll: () => [form, input], addEventListener() {}, removeEventListener() {} };
+const events = {};
+const eventSource = {
+    on(key, fn) { (events[key] ??= []).push(fn); },
+    makeFirst(key, fn) { (events[key] ??= []).unshift(fn); },
+    makeLast(key, fn) { this.on(key, fn); },
+    async emit(key, ...args) { for (const fn of events[key] || []) await fn(...args); },
+};
+const entry = (uid, content, comment = '') => ({ uid, content, comment, disable: false, key: ['Lena'] });
+const block = minute => '<npc_update name="Lena" timestamp="2025-01-01T10:0' + minute + '">\n'
+    + '- Relationships=\n  - Marcus= role=partner; trust=' + minute + '\n</npc_update>';
+const parseArray = value => {
+    try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {}
+    return value.split(',').map(item => item.trim()).filter(Boolean);
+};
+const data = { entries: {
+    0: entry(0, '<npc name="Lena">Synthetic profile</npc>', 'Profile'),
+    1: entry(1, block(1), 'Update #1 for Lena'),
+    2: entry(2, block(2), 'Update #2 for Lena'),
+} };
+const storage = new Map(), warnings = [], confirmations = [], requests = [], writes = [];
+let freshGate = null;
+const c = {
+    extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
+        summaryTimeout: 1, summaryInputLimit: 120000 }, connectionManager: { profiles: [
+        { id: 'p1', name: 'Synthetic profile', api: 'openai', mode: 'cc' },
+    ] }, disabledExtensions: [] },
+    chatMetadata: { characterSaverWorld: 'Example' }, characters: [], eventSource,
+    eventTypes: new Proxy({}, { get: (_, key) => key }), getCurrentChatId: () => 'Chat',
+    getWorldInfoNames: () => ['Example'], getRequestHeaders: () => ({}),
+    loadWorldInfo: async () => structuredClone(data), saveSettingsDebounced() {},
+    accountStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    SlashCommandParser: { commands: {
+        createentry: { callback: async args => {
+            assert.equal(args.file, 'Example');
+            assert.ok(input.disabled && modal());
+            const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [] };
+            writes.push(['create', uid]);
+            await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
+            return String(uid);
+        } },
+        setentryfield: { callback: async (args, value) => {
+            assert.equal(args.file, 'Example');
+            assert.ok(input.disabled && modal());
+            const target = data.entries[args.uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
+            if (args.field === 'disable') target.disable = decoded === 'true';
+            else if (Array.isArray(target[args.field])) target[args.field] = parseArray(decoded);
+            else target[args.field] = decoded;
+            writes.push(['set', Number(args.uid), args.field, decoded]);
+            await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
+        } },
+    } },
+};
+async function until(predicate) {
+    for (let index = 0; index < 400; index++) {
+        if (predicate()) return;
+        await sleep(5);
+    }
+    assert.fail('Timed out waiting for summary UI. ' + warnings.join(', '));
+}
+
+test('full summary lifecycle uses two mocked requests, verified copy-on-write and ordered undo', async () => {
+    registerHooks({ resolve(specifier, context, next) {
+        if (specifier === '../../../../script.js')
+            return { shortCircuit: true, url: 'data:text/javascript,export const isGenerating=()=>false' };
+        if (specifier === '../../shared.js')
+            return { shortCircuit: true, url: 'data:text/javascript,export const ConnectionManagerRequestService=globalThis.__summaryService;' };
+        return next(specifier, context);
+    } });
+    globalThis.__summaryService = {
+        getSupportedProfiles: () => [{ id: 'p1', name: 'Synthetic profile', api: 'openai', mode: 'cc' }],
+        sendRequest: async (profileId, messages) => {
+            assert.equal(profileId, 'p1');
+            requests.push(messages);
+            if (requests.length === 1) {
+                const { state } = JSON.parse(messages[1].content);
+                const content = '<npc_update name="' + state.output.name + '" timestamp="' + state.output.timestamp + '">\n'
+                    + '- Relationships=\n  - Marcus= role=partner; trust=high\n'
+                    + '- Beliefs= Synthetic preserved fact\n</npc_update>';
+                return { content: JSON.stringify({ content, warnings: [], coverage: state.coverageIds.map(id => ({
+                    id, disposition: 'preserved', reason: 'Synthetic evidence',
+                })) }), usage: { input_tokens: 10, output_tokens: 5 } };
+            }
+            return { content: JSON.stringify({ valid: true, issues: [] }), usage: { input_tokens: 10, output_tokens: 2 } };
+        },
+    };
+    Object.assign(globalThis, { document, Option: class extends Element {
+        constructor(name, value) { super('option'); this.textContent = name; this.value = value; }
+    }, SillyTavern: { getContext: () => c }, confirm: message => { confirmations.push(message); return true; },
+    toastr: { info() {}, warning: message => warnings.push(message) },
+    localStorage: { ...c.accountStorage, getItem: key => storage.get(key) ?? null },
+    fetch: async url => {
+        assert.equal(url, '/api/worldinfo/get');
+        if (freshGate) await freshGate;
+        return { ok: true, json: async () => structuredClone(data) };
+    } });
+    Object.defineProperty(navigator, 'locks', { value: { request: (_, __, fn) => fn({}) }, configurable: true });
+    await import('../index.js');
+    await eventSource.emit('APP_READY');
+    await until(() => find('Summary connection · Configured'));
+    const run = find('Scan now').onclick();
+    await until(() => find('Create summary'));
+    const create = find('Create summary');
+    assert.equal(create.disabled, false);
+    create.onclick();
+    await until(() => find('Apply summary'));
+    assert.equal(requests.length, 2);
+    assert.equal(writes.length, 0);
+    assert.ok(modal().tree.some(element => element.textContent === 'Proposed npc_update'));
+    find('Apply summary').onclick();
+    await run;
+    const uid = Number(writes.find(write => write[0] === 'create')[1]);
+    assert.equal(data.entries[uid].comment, summaryComment('Lena'));
+    assert.equal(data.entries[uid].disable, false);
+    assert.match(data.entries[uid].content, /^<npc_update /);
+    assert.equal(data.entries[1].disable, true);
+    assert.equal(data.entries[2].disable, true);
+    assert.equal(requests.length, 2);
+    assert.ok(confirmations.some(message => message.includes('Source UIDs 1, 2')));
+    assert.deepEqual(warnings, []);
+    assert.ok(!input.disabled && !form.inert && !modal());
+    const undo = find('Reconciliation history').onclick();
+    await until(() => find('Undo summary compaction'));
+    find('Undo summary compaction').onclick();
+    await undo;
+    assert.equal(data.entries[uid].disable, true);
+    assert.equal(data.entries[1].disable, false);
+    assert.equal(data.entries[2].disable, false);
+    assert.deepEqual(warnings, []);
+    const requestCount = requests.length, writeCount = writes.length;
+    data.entries[4] = entry(4, block(3), 'Update #3 for Lena');
+    data.entries[uid].disable = false;
+    data.entries[5] = entry(5, block(4), summaryComment('Lena'));
+    const journalKey = [...storage.keys()].find(key => key.startsWith('npc-reconcile-journal:'));
+    const saved = JSON.parse(storage.get(journalKey));
+    saved.at(-1).status = 'interrupted';
+    storage.set(journalKey, JSON.stringify(saved));
+    const blockedRun = find('Scan now').onclick();
+    await until(() => find('Update summary'));
+    assert.equal(find('Update summary').disabled, true);
+    assert.ok(modal().tree.some(element => element.textContent.includes('Unresolved summary batch')));
+    let openFresh;
+    freshGate = new Promise(resolve => { openFresh = resolve; });
+    find('Close / cancel').onclick();
+    await sleep(20);
+    find('Close / cancel').onclick();
+    openFresh();
+    freshGate = null;
+    await until(() => find('Acknowledge manual resolution'));
+    assert.ok(input.disabled && form.inert && modal());
+    const lockRequest = navigator.locks.request;
+    navigator.locks.request = (_, __, fn) => fn(null);
+    find('Acknowledge manual resolution').onclick();
+    await sleep(20);
+    assert.equal(JSON.parse(storage.get(journalKey)).at(-1).status, 'interrupted');
+    navigator.locks.request = lockRequest;
+    find('Acknowledge manual resolution').onclick();
+    await until(() => JSON.parse(storage.get(journalKey)).at(-1).status === 'resolved');
+    assert.ok(input.disabled && form.inert && modal());
+    assert.equal(data.entries[uid].disable, false);
+    assert.equal(data.entries[5].disable, false);
+    assert.ok(modal().tree.some(element => element.textContent.includes('Conflicting active summaries')));
+    data.entries[uid].disable = true;
+    data.entries[5].disable = true;
+    await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
+    await blockedRun;
+    const resolvedRun = find('Scan now').onclick();
+    await until(() => find('Create summary'));
+    assert.equal(find('Create summary').disabled, false);
+    find('Close / cancel').onclick();
+    await resolvedRun;
+    assert.ok(!input.disabled && !form.inert && !modal());
+    assert.equal(requests.length, requestCount);
+    assert.equal(writes.length, writeCount);
+    assert.deepEqual(warnings, []);
+    delete globalThis.__summaryService;
+});

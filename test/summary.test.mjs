@@ -1,0 +1,429 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analyze, canonical, summaryComment } from '../analysis.js';
+import { evidence } from '../decision.js';
+import { hostIO, invalidateEdited } from '../host.js';
+import { requestProfile, supportedProfiles } from '../profile-connection.js';
+import { generateSummary, parseSummaryProposal, summaryEvidence, validateSummaryContent } from '../summary.js';
+import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
+    restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
+
+const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
+const block = (timestamp, body = relationships(), name = 'Lena') =>
+    '<npc_update name="' + name + '" timestamp="' + timestamp + '">\n' + body + '\n</npc_update>';
+const entry = (uid, content, extra = {}) => ({ uid, content, disable: false, key: ['Lena'], comment: 'Entry ' + uid, ...extra });
+const stamp = minute => '2025-07-12T10:' + String(minute).padStart(2, '0');
+
+function fixture() {
+    return { entries: {
+        0: entry(0, '<npc name="Lena">Original profile</npc>', { comment: 'Profile' }),
+        1: entry(1, block(stamp(1), relationships('low') + '\n- Beliefs= Keep this qualification')),
+        2: entry(2, block(stamp(2), relationships('high'))),
+        3: entry(3, block(stamp(3), relationships('secret')), { disable: true }),
+        4: entry(4, block(stamp(1), relationships('other'), 'Other'), { key: ['Other'] }),
+    } };
+}
+const group = data => analyze(data, 0).groups.find(candidate => candidate.name === 'Lena');
+function addSummary(data, uid, timestamp, disable = false) {
+    data.entries[uid] = entry(uid, block(timestamp, relationships('high') + '\n- Beliefs= Preserved qualification'), {
+        comment: summaryComment('Lena'), disable, key: ['Lena'],
+    });
+}
+function proposal(state) {
+    return {
+        content: block(state.output.timestamp, relationships('high') + '\n- Beliefs= Preserved qualification'),
+        coverage: state.coverageIds.map(id => ({ id, disposition: id === 'update:1' ? 'superseded' : 'preserved',
+            reason: 'Synthetic evidence' })),
+        warnings: [],
+    };
+}
+
+test('standard npc_update summaries are excluded from normal candidates and replacement witnesses', () => {
+    const data = fixture();
+    addSummary(data, 5, stamp(4));
+    const g = group(data);
+    assert.equal(g.summaries.length, 1);
+    assert.equal(g.rows.length, 2);
+    assert.equal(g.blocks.length, 2);
+    assert.ok(g.rows.every(row => row.reasons.includes('Summary coverage')));
+    assert.equal(g.candidates.length, 0);
+    assert.ok(g.current.every(fact => fact.uid !== 5));
+    const state = evidence(g, g.rows[0], [1]);
+    assert.ok(state.timeline.some(block => block.summary && block.uid === 5 && block.status === 'retain'));
+    addSummary(data, 6, stamp(5));
+    assert.match(group(data).problem, /Conflicting active summaries/);
+    assert.equal(summaryEvidence(group(data)).reason, 'Conflicting active summaries');
+});
+test('malformed summary identity fails closed', () => {
+    const data = fixture();
+    addSummary(data, 5, stamp(4));
+    data.entries[5].content = data.entries[5].content.replace('name="Lena"', 'name="Other"');
+    assert.equal(analyze(data, 0).invalid.length, 1);
+    assert.match(group(data).problem, /Unresolved update identity/);
+});
+test('profile-shaped content with an exact summary comment is invalid', () => {
+    const data = fixture();
+    delete data.entries[0];
+    data.entries[5] = entry(5, '<npc name="Lena">Not a summary</npc>', { comment: summaryComment('Lena') });
+    const scan = analyze(data, 0);
+    assert.equal(scan.invalid.length, 1);
+    assert.equal(scan.invalid[0].entry.uid, 5);
+    assert.equal(summaryEvidence(scan.groups.find(candidate => candidate.name === 'Lena')).state, undefined);
+});
+test('summary evidence includes every active section and excludes disabled or unrelated data', () => {
+    const built = summaryEvidence(group(fixture()));
+    assert.ok(built.state, built.reason);
+    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.deepEqual(built.state.updates.map(update => update.uid), [1, 2]);
+    assert.equal(built.state.output.timestamp, stamp(2));
+    assert.match(JSON.stringify(built.state), /Keep this qualification/);
+    assert.doesNotMatch(JSON.stringify(built.state), /secret|Other/);
+    assert.equal(summaryEvidence(group(fixture()), 10).reason, 'Summary evidence exceeds the configured input limit');
+    assert.equal(summaryEvidence({ ...group(fixture()), name: 'Lena\nOther' }).reason, 'Ambiguous summary identity');
+});
+test('an existing summary is the baseline and late or tied updates fail closed', () => {
+    const data = fixture();
+    addSummary(data, 5, stamp(2));
+    data.entries[1].disable = data.entries[2].disable = true;
+    data.entries[6] = entry(6, block(stamp(3), relationships('stable')));
+    const built = summaryEvidence(group(data));
+    assert.ok(built.state, built.reason);
+    assert.equal(built.state.previousSummary.uid, 5);
+    assert.deepEqual(built.state.updates.map(update => update.uid), [6]);
+    assert.deepEqual(built.state.coverageIds, ['profile', 'summary:5', 'update:6']);
+    data.entries[7] = entry(7, block('2025-07-12T10:01:30', relationships('late')));
+    assert.equal(summaryEvidence(group(data)).reason, 'Update predates or ties the active summary coverage boundary');
+    assert.ok(group(data).rows.some(row => row.entry.uid === 7 && row.reasons.includes('Summary coverage')));
+});
+test('summary scan coherence allows newer updates but rejects duplicates and mixed coverage', () => {
+    const data = fixture();
+    addSummary(data, 5, stamp(2));
+    data.entries[1].disable = data.entries[2].disable = true;
+    data.entries[6] = entry(6, block(stamp(3), relationships('stable')));
+    assert.equal(summaryScanProblem(analyze(data, 0)), '');
+    addSummary(data, 7, stamp(4));
+    assert.match(summaryScanProblem(analyze(data, 0)), /Conflicting active summaries/);
+    data.entries[7].disable = true;
+    data.entries[8] = entry(8, block(stamp(1), relationships('late')));
+    assert.match(summaryScanProblem(analyze(data, 0)), /Mixed active summary and source evidence/);
+});
+test('summary content validation requires one exact standard npc_update', () => {
+    const output = { name: 'Lena', timestamp: stamp(2) };
+    const valid = block(stamp(2), relationships() + '\n- Goals= Preserve this goal');
+    assert.equal(validateSummaryContent(valid, output), valid);
+    for (const invalid of [valid.replace('<npc_update ', '<npc_summary '), valid.replace('name="Lena"', 'name="Other"'),
+        valid.replace(stamp(2), stamp(3)), valid.replace('<npc_update ', '<npc_update extra="x" '), valid + '\n' + valid,
+        valid.replace('</npc_update>', '<npc>nested</npc></npc_update>')])
+        assert.throws(() => validateSummaryContent(invalid, output));
+});
+test('generation requires strict content, complete coverage and independent validation', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const calls = [];
+    const request = async (config, messages) => {
+        calls.push(messages);
+        return calls.length === 1 ? { text: JSON.stringify(proposal(state)), usage: [10, 5], ms: 2 }
+            : { text: JSON.stringify({ valid: true, issues: [] }), usage: [20, 3], ms: 4 };
+    };
+    const result = await generateSummary(state, {}, null, request);
+    assert.equal(calls.length, 2);
+    assert.match(calls[0][0].content, /semantically lossless/);
+    assert.match(calls[1][0].content, /Independently validate/);
+    assert.deepEqual(result.usage, [30, 8]);
+    assert.equal(result.ms, 6);
+    assert.match(result.content, /^<npc_update /);
+    const parsed = parseSummaryProposal(JSON.stringify(proposal(state)), state);
+    assert.equal(parsed.coverage.length, state.coverageIds.length);
+    for (const mutate of [
+        value => ({ ...value, warnings: ['uncertain'] }),
+        value => ({ ...value, coverage: value.coverage.slice(1) }),
+        value => ({ ...value, content: value.content.replace('name="Lena"', 'name="Other"') }),
+    ]) {
+        let count = 0;
+        await assert.rejects(generateSummary(state, {}, null, async () => {
+            count++;
+            return { text: count === 1 ? JSON.stringify(mutate(proposal(state))) : JSON.stringify({ valid: true, issues: [] }) };
+        }));
+        assert.equal(count, 1);
+    }
+    await assert.rejects(generateSummary(state, {}, null, async (config, messages) => ({
+        text: messages[0].content.startsWith('Create') ? JSON.stringify(proposal(state)) : JSON.stringify({ valid: false, issues: ['missing fact'] }),
+    })), /validation reported/);
+    await assert.rejects(generateSummary(state, {}, null, async () => ({ text: 'not json' })), /not valid JSON/);
+    await assert.rejects(generateSummary(state, { maxTokens: 1 }, null,
+        async () => ({ text: JSON.stringify(proposal(state)) })), /token estimate/);
+});
+test('connection profiles expose no secrets and requests normalize output and failures', async () => {
+    const service = {
+        getSupportedProfiles: () => [{ id: 'p1', name: 'Synthetic', api: 'openai', mode: 'cc', secret: 'dummy-key' }],
+        sendRequest: async (id, messages, maxTokens, options) => {
+            assert.equal(id, 'p1');
+            assert.equal(messages[0].content, 'Synthetic request');
+            assert.equal(maxTokens, 100);
+            assert.equal(options.stream, false);
+            return { content: '{"ok":true}', usage: { input_tokens: 4, output_tokens: 2 } };
+        },
+    };
+    const profiles = supportedProfiles({ extensionSettings: { disabledExtensions: [] } }, service);
+    assert.doesNotMatch(JSON.stringify(profiles), /dummy-key|secret/);
+    const result = await requestProfile({ service, profileId: 'p1', maxTokens: 100, timeout: 1 },
+        [{ role: 'user', content: 'Synthetic request' }], null);
+    assert.equal(result.text, '{"ok":true}');
+    assert.deepEqual(result.usage, [4, 2]);
+    await assert.rejects(requestProfile({ service: { sendRequest: async () => { throw Error('dummy-key'); } },
+        profileId: 'p1', maxTokens: 100, timeout: 1 }, [{ role: 'user', content: 'Synthetic' }], null),
+    error => !error.message.includes('dummy-key'));
+    await assert.rejects(requestProfile({ service: { sendRequest: async (id, messages, maxTokens, options) =>
+        new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(Error('abort')))) },
+    profileId: 'p1', maxTokens: 100, timeout: .01 }, [{ role: 'user', content: 'Synthetic' }], null), /timed out/);
+    assert.throws(() => supportedProfiles({ extensionSettings: { disabledExtensions: [] } }, {
+        getSupportedProfiles: () => [{ id: 'same', name: 'A' }, { id: 'same', name: 'B' }],
+    }), /Ambiguous/);
+    await assert.rejects(requestProfile({ service, profileId: 7, maxTokens: 100, timeout: 1 },
+        [{ role: 'user', content: 'Synthetic' }], null), /Check summary profile/);
+});
+test('outer cancellation normalizes provider errors without exposing their text', async () => {
+    const controller = new AbortController();
+    const service = { sendRequest: async () => { controller.abort(); throw Error('dummy-key'); } };
+    await assert.rejects(requestProfile({ service, profileId: 'p1', maxTokens: 100, timeout: 1 },
+        [{ role: 'user', content: 'Synthetic' }], controller.signal), error =>
+        error.name === 'AbortError' && !error.message.includes('dummy-key'));
+});
+test('literal and JSON field encoding round-trip host parsing and reject unsupported values', () => {
+    const raw = String.raw`\{x} \| {{user}}`;
+    const hostDecode = value => value.replace(/\\([{}|])/g, '$1');
+    assert.equal(hostDecode(encodeLiteral(raw)), raw);
+    const values = ['Lena', 'A,B', String.raw`\{x}`, '["Lena"]', ' line\nbreak '];
+    assert.deepEqual(JSON.parse(hostDecode(encodeValue(values))), values);
+    assert.throws(() => encodeValue(['A', 7]), /Unsupported activation key/);
+    assert.throws(() => encodeValue(null), /Unsupported activation value/);
+    assert.throws(() => validateActivation({ characterFilter: { isExclude: false, names: ['Lena'], tags: [] } }), /Character-filtered/);
+    assert.deepEqual(activationValues({ uid: 1, content: 'secret', comment: 'secret', disable: false, key: ['Lena'] }), { key: ['Lena'] });
+});
+
+test('conflicting or filtered source activation settings block compaction before writes', async () => {
+    const data = fixture();
+    data.entries[2].key = ['Other'];
+    const g = group(data), built = summaryEvidence(g);
+    assert.throws(() => activationTemplate(g, built.state), /Conflicting activation settings/);
+    await assert.rejects(createSummaryBatch({ book: 'Book' }, g, built.state, block(stamp(2)),
+        { uid: 2, entry: data.entries[2] }), /Conflicting activation settings/);
+    const filtered = fixture();
+    filtered.entries[1].characterFilter = { isExclude: false, names: ['Lena'], tags: [] };
+    const filteredGroup = group(filtered), filteredEvidence = summaryEvidence(filteredGroup);
+    assert.throws(() => activationTemplate(filteredGroup, filteredEvidence.state), /Character-filtered/);
+});
+
+const parseArray = value => {
+    try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {}
+    return value.split(',').map(item => item.trim()).filter(Boolean);
+};
+function fakeIO(data) {
+    const stored = structuredClone(data), calls = [];
+    const io = {
+        stored, calls, failWhen: null,
+        async check(expected, name = 'setentryfield') {
+            assert.equal(canonical(stored), canonical(expected));
+            calls.push(['check', name]);
+        },
+        beforeDispatch() {}, guard() {}, persist() {},
+        async create(before, allocated) {
+            const uid = Math.max(0, ...Object.keys(stored.entries).map(Number)) + 1;
+            stored.entries[uid] = { uid, content: '', disable: false, key: [], comment: '' };
+            calls.push(['create', uid]);
+            await allocated?.(uid);
+            return { uid, data: structuredClone(stored) };
+        },
+        async set(uid, field, value) {
+            calls.push(['set', uid, field, String(value)]);
+            if (io.failWhen?.(uid, field, String(value))) throw Error('Injected write failure');
+            const target = stored.entries[uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
+            if (field === 'disable') target.disable = decoded === 'true';
+            else if (Array.isArray(target[field])) target[field] = parseArray(decoded);
+            else if (typeof target[field] === 'number') target[field] = Number(decoded);
+            else target[field] = decoded;
+        },
+        async verify(expected) { assert.equal(canonical(stored), canonical(expected)); },
+    };
+    return io;
+}
+async function preparation(data) {
+    const g = group(data), built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    const template = activationTemplate(g, built.state);
+    const content = block(built.state.output.timestamp, relationships('high') + '\n- Beliefs= Preserved qualification');
+    const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, content, template);
+    return { state: built.state, template, content, batch };
+}
+
+test('copy-on-write creates and activates a summary before disabling sources and uses ordered undo', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    const originalProfile = structuredClone(data.entries[0]), unrelated = structuredClone(data.entries[4]);
+    const { uid } = await applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state,
+        content: prepared.content, template: prepared.template, data, io });
+    assert.equal(prepared.batch.status, 'complete');
+    assert.equal(io.stored.entries[uid].disable, false);
+    assert.equal(io.stored.entries[uid].comment, summaryComment('Lena'));
+    assert.match(io.stored.entries[uid].content, /^<npc_update /);
+    assert.equal(io.stored.entries[1].disable, true);
+    assert.equal(io.stored.entries[2].disable, true);
+    assert.deepEqual(io.stored.entries[0], originalProfile);
+    assert.deepEqual(io.stored.entries[4], unrelated);
+    assert.equal(io.calls.find(call => call[0] === 'create')[1], uid);
+    const writes = io.calls.filter(call => call[0] === 'set');
+    assert.deepEqual(writes.slice(0, 5).map(call => [call[1], call[2]]), [
+        [uid, 'disable'], [uid, 'content'], [uid, 'comment'], [uid, 'key'], [uid, 'disable'],
+    ]);
+    assert.equal(writes[0][3], 'true');
+    assert.equal(writes[4][3], 'false');
+    assert.ok(writes.slice(5).every(call => call[2] === 'disable' && call[3] === 'true'));
+    assert.doesNotMatch(canonical(prepared.batch), /Lena|Marcus|trust|npc_update|Original profile/);
+    assert.equal(group(io.stored).summaries[0].entry.uid, uid);
+    assert.equal(group(io.stored).rows.length, 0);
+    const items = await restorableSummary(prepared.batch, io.stored, [prepared.batch]);
+    assert.equal(items.length, prepared.batch.items.length);
+    await undoSummary({ batch: prepared.batch, items, data: io.stored, io });
+    assert.equal(io.stored.entries[uid].disable, true);
+    assert.equal(io.stored.entries[1].disable, false);
+    assert.equal(io.stored.entries[2].disable, false);
+    assert.equal(group(io.stored).summaries.length, 0);
+});
+test('a later compaction replaces the previous summary and restores only the latest batch', async () => {
+    const data = fixture(), io = fakeIO(data), first = await preparation(data);
+    await applySummary({ batch: first.batch, name: 'Lena', state: first.state, content: first.content,
+        template: first.template, data, io });
+    const firstUid = first.batch.summaryUid, firstSource = structuredClone(io.stored.entries[1]);
+    io.stored.entries[6] = entry(6, block(stamp(3), relationships('stable')));
+    const second = await preparation(io.stored);
+    await applySummary({ batch: second.batch, name: 'Lena', state: second.state, content: second.content,
+        template: second.template, data: io.stored, io });
+    const secondUid = second.batch.summaryUid;
+    assert.notEqual(secondUid, firstUid);
+    assert.equal(io.stored.entries[firstUid].disable, true);
+    assert.equal(io.stored.entries[6].disable, true);
+    assert.equal(io.stored.entries[secondUid].disable, false);
+    assert.deepEqual(io.stored.entries[1], firstSource);
+    assert.equal(group(io.stored).summaries.length, 1);
+    assert.equal(group(io.stored).summaries[0].entry.uid, secondUid);
+    const log = { history: [first.batch, second.batch], persist() {} };
+    await invalidateEdited(log, 'Book', io.stored);
+    assert.equal(first.batch.items[0].status, 'superseded');
+    assert.equal(unresolvedSummaryBatches(log.history, 'Book').length, 0);
+    assert.equal((await restorableSummary(first.batch, io.stored, [first.batch, second.batch])).length, 0);
+    const items = await restorableSummary(second.batch, io.stored, [first.batch, second.batch]);
+    assert.equal(items.length, second.batch.items.length);
+    await undoSummary({ batch: second.batch, items, data: io.stored, io });
+    assert.equal(io.stored.entries[secondUid].disable, true);
+    assert.equal(io.stored.entries[firstUid].disable, false);
+    assert.equal(io.stored.entries[6].disable, false);
+    assert.deepEqual(io.stored.entries[1], firstSource);
+});
+test('interruption after activation never auto-restores a partial summary batch', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    io.failWhen = (uid, field, value) => uid === 2 && field === 'disable' && value === 'true';
+    await assert.rejects(applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state,
+        content: prepared.content, template: prepared.template, data, io }), /Injected/);
+    const uid = prepared.batch.summaryUid;
+    assert.equal(prepared.batch.status, 'interrupted');
+    assert.equal(io.stored.entries[uid].disable, false);
+    assert.equal(io.stored.entries[1].disable, true);
+    assert.equal(io.stored.entries[2].disable, false);
+    assert.equal((await restorableSummary(prepared.batch, io.stored, [prepared.batch])).length, 0);
+});
+test('interrupted ordered undo keeps an active baseline and blocks writes until manual resolution', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    await applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state, content: prepared.content,
+        template: prepared.template, data, io });
+    const uid = prepared.batch.summaryUid;
+    const items = await restorableSummary(prepared.batch, io.stored, [prepared.batch]);
+    assert.equal(items.length, prepared.batch.items.length);
+    io.failWhen = (target, field, value) => target === 2 && field === 'disable' && value === 'false';
+    await assert.rejects(undoSummary({ batch: prepared.batch, items, data: io.stored, io }), /Injected/);
+    assert.equal(io.stored.entries[uid].disable, false);
+    assert.equal(io.stored.entries[1].disable, false);
+    assert.equal(io.stored.entries[2].disable, true);
+    assert.equal(prepared.batch.status, 'interrupted');
+    assert.equal(unresolvedSummaryBatches([prepared.batch], 'Book').length, 1);
+    assert.equal((await restorableSummary(prepared.batch, io.stored, [prepared.batch])).length, 0);
+    resolveSummaryBatch(prepared.batch, { history: [prepared.batch], persist() {} });
+    assert.equal(unresolvedSummaryBatches([prepared.batch], 'Book').length, 0);
+    assert.equal((await restorableSummary(prepared.batch, io.stored, [prepared.batch])).length, 0);
+});
+test('history ownership accepts verified summary state and revokes it after manual edits', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    await applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state, content: prepared.content,
+        template: prepared.template, data, io });
+    const log = { history: [prepared.batch], persist() {} };
+    await invalidateEdited(log, 'Book', io.stored);
+    assert.ok(prepared.batch.items.every(item => item.status === 'verified'));
+    io.stored.entries[prepared.batch.summaryUid].content += '\nManual edit';
+    await invalidateEdited(log, 'Book', io.stored);
+    assert.equal(prepared.batch.items[0].status, 'changed externally');
+    assert.equal((await restorableSummary(prepared.batch, io.stored, [prepared.batch])).length, 0);
+});
+test('a host UID mismatch is recorded and stopped before field writes', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    const create = io.create;
+    io.create = async (before, allocated) => {
+        const created = await create(before, allocated);
+        created.data.entries[created.uid].uid = 999;
+        io.stored.entries[created.uid].uid = 999;
+        return created;
+    };
+    await assert.rejects(applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state,
+        content: prepared.content, template: prepared.template, data, io }), /defaults or UID/);
+    assert.equal(prepared.batch.summaryUid, 5);
+    assert.equal(prepared.batch.status, 'interrupted');
+    assert.equal(io.calls.filter(call => call[0] === 'set').length, 0);
+});
+test('post-write verification rejects a stale host cache', async () => {
+    const data = fixture(), expected = structuredClone(data), stale = structuredClone(data);
+    stale.entries[1].comment = 'Stale cache';
+    const io = hostIO({ context: () => ({ loadWorldInfo: async () => stale }), scope: { book: 'Book' },
+        guard() {}, persist() {}, progress() {}, read: async () => structuredClone(expected), wait: async () => {} });
+    await assert.rejects(io.verify(expected), /cache differs/);
+});
+test('allocated UID is journaled before create verification can fail', async () => {
+    const data = fixture(), stored = structuredClone(data), prepared = await preparation(data), writes = [];
+    const context = () => ({ loadWorldInfo: async () => structuredClone(stored), SlashCommandParser: { commands: {
+        createentry: { callback: async () => {
+            stored.entries[5] = { uid: 5, content: '', disable: false, key: [], comment: '' };
+            writes.push('create');
+            return '5';
+        } },
+        setentryfield: { callback: async () => { writes.push('set'); } },
+    } } });
+    const io = hostIO({ context, scope: { book: 'Book' }, guard() {}, persist() {}, progress() {},
+        read: async () => structuredClone(stored), wait: async () => { throw Error('verification stopped'); } });
+    await assert.rejects(applySummary({ batch: prepared.batch, name: 'Lena', state: prepared.state,
+        content: prepared.content, template: prepared.template, data, io }), /verification stopped/);
+    assert.equal(prepared.batch.summaryUid, 5);
+    assert.equal(prepared.batch.items[0].status, 'creating');
+    assert.equal(prepared.batch.status, 'interrupted');
+    assert.deepEqual(writes, ['create']);
+});
+test('host creation verifies one new UID and rejects concurrent changes', async () => {
+    for (const concurrent of [false, true]) {
+        const data = fixture(), stored = structuredClone(data);
+        const context = () => ({ loadWorldInfo: async () => structuredClone(stored), SlashCommandParser: { commands: {
+            createentry: { callback: async () => {
+                if (concurrent) stored.entries[0].comment = 'External edit';
+                stored.entries[5] = { uid: 5, content: '', disable: false, key: [], comment: '' };
+                return '5';
+            } },
+            setentryfield: { callback: async () => {} },
+        } } });
+        const io = hostIO({ context, scope: { book: 'Book' }, guard() {}, persist() {}, progress() {},
+            read: async () => structuredClone(stored), wait: async () => {} });
+        await io.check(stored, 'createentry');
+        if (concurrent) await assert.rejects(io.create(stored), /changed during summary creation/);
+        else {
+            const created = await io.create(stored);
+            assert.equal(created.uid, 5);
+            assert.deepEqual(created.data.entries[0], data.entries[0]);
+            assert.equal(Object.keys(created.data.entries).length, Object.keys(data.entries).length + 1);
+        }
+    }
+});

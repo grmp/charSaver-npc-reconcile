@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- Add manual NPC summary compaction using standard `npc_update` blocks and exact `Update Name Summary` comments.
+- Add a SillyTavern Connection Profile selector, strict coverage checks and independent second-request validation.
+- Add verified copy-on-write creation, explicit activation, per-UID source deactivation and failure-safe summary recovery with unresolved-batch write protection.
+- Exclude summaries from ordinary reconcile candidates and protect updates inside the summary coverage boundary.
+
 ## 1.4.2
 
 - Reset the chat-message interval once after upgrading, so inherited block-based values no longer trigger a scan on every message.

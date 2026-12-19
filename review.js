@@ -1,4 +1,7 @@
+import { estimate } from './analysis.js';
 import { scoreFailures } from './decision.js';
+import { DEFAULT_SUMMARY_INPUT_LIMIT, summaryEvidence } from './summary.js';
+import { activationTemplate } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 
 export function el(parent, tag, text = '', cls = '') {
@@ -26,6 +29,8 @@ const reasons = {
     'Current information': 'Still provides a current relationship value',
     'Other attributes': 'Contains facts beyond relationship updates',
     'Recent update': 'Inside the protected recent window',
+    'Summary coverage': 'At or before the active summary coverage boundary',
+    'Conflicting active summaries': 'Multiple active summaries require manual resolution',
 };
 const scoreNames = {
     fullySuperseded: 'Fully replaced', uniqueInformation: 'Unique facts',
@@ -87,7 +92,9 @@ function evidence(details, row, usage) {
     el(details, 'div', 'Assessment result' + usage(d), 'nr-help');
 }
 
-export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice }) {
+export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
+    summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
+    summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '' }) {
     const groups = [...scan.groups];
     if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, profiles:[], blocks:[] });
     const entries = groups.flatMap(group => group.rows.map(row => ({group, row, state:classify(group,row)})));
@@ -96,11 +103,43 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     const canAssess = groups.some(g => g.profiles.length === 1 && g.candidates?.length);
     const checks = [];
     let filter = 'all';
-    const guidance = !writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.' : notice || (!entries.length ? 'No active NPC updates found. Check the selected lorebook.'
+    const guidance = writeBlocked || (!writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.'
+        : notice || (!entries.length ? 'No active NPC updates found. Check the selected lorebook.'
         : pending.length && !configured ? 'Set up assessment to check candidates. You can inspect the local scan now.'
         : ready.length ? 'Select eligible updates. Expand a row to compare the original with its replacement.'
         : pending.length ? 'Scan complete. Check the highlighted updates with the assessment model before selecting them.'
-        : 'No entries are eligible. Each protected update shows why it was kept.');
+        : 'No entries are eligible. Each protected update shows why it was kept.'));
+    if (summaryEnabled) {
+        const section = el(main, 'section', '', 'nr-summary-section');
+        el(section, 'h3', 'Summary compaction');
+        el(section, 'p', 'Merge the profile, any active summary and every active regular update. Generation and validation require two paid requests per NPC; writes need separate confirmation.', 'nr-help');
+        for (const group of scan.groups) {
+            const built = summaryEvidence(group, summaryInputLimit);
+            let template, reason = built.reason;
+            if (!reason) {
+                try { template = activationTemplate(group, built.state); }
+                catch (error) { reason = error.message; }
+            }
+            const row = el(section, 'div', '', 'nr-summary-row');
+            const info = el(row, 'div');
+            el(info, 'strong', group.name);
+            const previous = group.summaries[0];
+            el(info, 'div', group.rows.length + ' active update entries · '
+                + (previous ? 'Summary UID ' + previous.entry.uid : 'No active summary'), 'nr-help');
+            el(info, 'div', 'Source UIDs ' + group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
+            if (template) el(info, 'div', 'Activation template UID ' + template.uid, 'nr-help');
+            if (reason) el(info, 'div', reason, 'nr-reason');
+            const action = button(row, previous ? 'Update summary' : 'Create summary',
+                () => choose({ type: 'summary', group }), 'nr-primary');
+            action.disabled = !summaryWritable || !summaryConfigured || Boolean(reason) || Boolean(writeBlocked);
+            if (previous) {
+                const details = el(row, 'details');
+                el(details, 'summary', 'Current summary');
+                el(details, 'pre', previous.entry.content);
+            }
+        }
+        if (!summaryConfigured) button(section, 'Set up summary connection', () => choose('summarySetup'));
+    }
     const filters = el(main, 'div', '', 'nr-metrics');
     const list = el(main, 'div');
     const tabs = new Map();
@@ -184,17 +223,41 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         apply.disabled = !writable || !selected.size;
         const count = selectionRequestLimit(selectionSets(scan.groups, selected));
         apply.textContent = count ? 'Auto-check selection' : 'Deactivate selected';
-        label.textContent = notice || (selected.size
+        label.textContent = writeBlocked || notice || (selected.size
             ? count ? 'The selection differs from the assessed set. Auto-check the remaining selection before confirming.'
                 : 'Review your selection. Only checked entries will be deactivated after confirmation.'
             : guidance);
         const tokens = [...selected].reduce((n,r)=>n+r.tokens,0);
-        summary.textContent = !writable ? 'Review only · Writes unavailable'
+        summary.textContent = writeBlocked || (!writable ? 'Review only · Writes unavailable'
             : selected.size ? selected.size + ' selected · ~' + tokens + ' input tokens potentially saved' +
                 (count ? ' · Up to ' + count + ' paid checks across automatic rounds' : ' · Confirmation required')
             : ready.length ? '0 selected · Only eligible entries can be deactivated'
             : pending.length && configured ? 'Up to ' + pending.length + ' paid requests · No changes yet'
-            : 'No changes made';
+            : 'No changes made');
     }
     show('all');
+}
+
+export function renderSummaryProposal({ main, footer, label, group, state, result, template, choose }) {
+    main.replaceChildren();
+    footer.replaceChildren();
+    el(main, 'h3', group.name + ' · Validated summary');
+    const pair = el(main, 'div', '', 'nr-pair nr-summary-diff');
+    const previous = el(pair, 'div');
+    el(previous, 'small', 'Previous summary');
+    el(previous, 'pre', state.previousSummary?.content || 'No existing summary.');
+    const next = el(pair, 'div');
+    el(next, 'small', 'Proposed npc_update');
+    el(next, 'pre', result.content);
+    const before = (state.previousSummary?.content.length || 0)
+        + state.updates.reduce((total, update) => total + update.content.length, 0);
+    el(main, 'p', 'Estimated input text: ~' + Math.ceil(before / 4) + ' → ~'
+        + estimate(result.content) + ' tokens · Activation template UID ' + template.uid, 'nr-help');
+    el(main, 'h4', 'Coverage');
+    const list = el(main, 'div', '', 'nr-coverage');
+    for (const item of result.coverage)
+        el(list, 'div', item.id + ' · ' + item.disposition + (item.reason ? ' · ' + item.reason : ''), 'nr-help');
+    label.textContent = 'Generation and independent validation passed. Review the diff; no entries have changed.';
+    button(footer, 'Back', () => choose('review'));
+    button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
 }

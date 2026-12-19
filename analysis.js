@@ -1,5 +1,6 @@
 // Treat XML-like tracker text as data. Never load it into the browser DOM.
 export const estimate = text => Math.ceil(text.length / 4);
+export const summaryComment = name => 'Update ' + name + ' Summary';
 export const canonical = value => JSON.stringify(value, (_, v) =>
     v && typeof v === 'object' && !Array.isArray(v)
         ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
@@ -74,31 +75,48 @@ function parseBlock(header, body) {
     return block;
 }
 
+export function parseUpdateBlocks(text) {
+    const blocks = [];
+    const remainder = String(text).replace(/<npc_update(\s[^>]*)>([\s\S]*?)<\/npc_update>/g,
+        (content, header, body) => {
+            blocks.push({ ...parseBlock(header, body), content });
+            return '';
+        });
+    return { blocks, remainder };
+}
+
 export function analyze(data, recent = 2) {
     const groups = new Map(), invalid = [];
     function group(name) {
-        if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], blocks: [], current: [] });
+        if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], summaries: [], blocks: [], current: [] });
         return groups.get(name);
     }
     for (const [id, entry] of Object.entries(data.entries)) {
         if (entry.disable) continue;
         const text = String(entry.content ?? '').trim();
+        const comment = String(entry.comment || '');
+        const summary = /^Update (.+) Summary$/.exec(comment);
         const profile = /^<npc\s([^>]*)>([\s\S]+)<\/npc>$/.exec(text);
-        if (profile && !/<\/?npc\b|<\/?npc_update\b/i.test(profile[2])) {
+        if (profile && !summary && !/<\/?npc\b|<\/?npc_update\b/i.test(profile[2])) {
             const { name } = attrs(' ' + profile[1]);
             if (name && profile[2].trim()) group(name).profiles.push(entry);
             continue;
         }
-        if (!/<\/?npc_update\b/i.test(text) && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(entry.comment || '')) continue;
-        const blocks = [];
-        const remainder = text.replace(/<npc_update(\s[^>]*)>([\s\S]*?)<\/npc_update>/g, (content, h, b) => {
-            blocks.push({ ...parseBlock(h, b), content });
-            return '';
-        });
+        if (!summary && !/<\/?npc_update\b/i.test(text) && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(comment)) continue;
+        const { blocks, remainder } = parseUpdateBlocks(text);
         const name = blocks[0]?.name;
-        const row = { entry, name, blocks, replacements: [], tokens: estimate(text) };
-        if (!name || blocks.some(b => b.name !== name) || remainder.trim()
-            || !Number.isSafeInteger(entry.uid) || String(entry.uid) !== id || entry.disable !== false) {
+        const row = { entry, name, blocks, replacements: [], tokens: estimate(text), summary: Boolean(summary) };
+        const validUid = Number.isSafeInteger(entry.uid) && String(entry.uid) === id && entry.disable === false;
+        if (summary) {
+            if (blocks.length !== 1 || name !== summary[1] || blocks[0]?.error || remainder.trim() || !validUid) {
+                row.reason = 'Ambiguous summary identity or malformed entry';
+                invalid.push(row);
+                continue;
+            }
+            group(name).summaries.push(row);
+            continue;
+        }
+        if (!name || blocks.some(b => b.name !== name) || remainder.trim() || !validUid) {
             row.reason = 'Ambiguous identity or malformed entry';
             invalid.push(row);
             continue;
@@ -107,7 +125,7 @@ export function analyze(data, recent = 2) {
         g.rows.push(row);
         g.blocks.push(...blocks.map(b => ({ ...b, uid: entry.uid })));
     }
-    const results = [...groups.values()].filter(g => g.rows.length);
+    const results = [...groups.values()].filter(g => g.rows.length || g.summaries.length);
     for (const g of results) {
         const latest = new Map();
         const time = b => Date.parse(b.timestamp + 'Z');
@@ -116,6 +134,10 @@ export function analyze(data, recent = 2) {
         const problems = new Set(g.blocks.map(b => b.error).filter(Boolean));
         if (invalid.length) problems.add('Unresolved update identity in this book');
         if (tied) problems.add('Conflicting timestamps');
+        if (g.summaries.length > 1) problems.add('Conflicting active summaries');
+        const summaryTimes = g.summaries.map(s => time(s.blocks[0]));
+        const summaryTime = summaryTimes.length ? Math.max(...summaryTimes) : -Infinity;
+        g.summaryTimestamp = g.summaries.length === 1 ? g.summaries[0].blocks[0].timestamp : '';
         g.problem = [...problems].join(' · ');
         const protectedIds = new Set(g.blocks.slice(0, recent).map(b => b.uid));
         for (const b of g.blocks) for (const [key, fact] of b.facts) {
@@ -126,6 +148,7 @@ export function analyze(data, recent = 2) {
             const uid = r.entry.uid;
             const reasons = new Set(problems);
             if (protectedIds.has(uid)) reasons.add('Recent update');
+            if (r.blocks.some(b => time(b) <= summaryTime)) reasons.add('Summary coverage');
             if (r.blocks.some(b => b.other)) reasons.add('Other attributes');
             for (const b of r.blocks) for (const [key, fact] of b.facts) {
                 const to = latest.get(key);
