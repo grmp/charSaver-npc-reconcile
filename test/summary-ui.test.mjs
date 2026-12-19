@@ -48,7 +48,7 @@ const parseArray = value => {
 };
 const data = { entries: {
     0: entry(0, '<npc name="Lena">Synthetic profile</npc>', 'Profile'),
-    1: entry(1, block(1), 'Update #1 for Lena'),
+    1: entry(1, block(1).replace('role=partner; trust=1', 'background=shared text; trust=1\n    continued text'), 'Update #1 for Lena'),
     2: entry(2, block(2), 'Update #2 for Lena'),
 } };
 const storage = new Map(), warnings = [], confirmations = [], requests = [], connectionTests = [], writes = [];
@@ -113,6 +113,9 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             requests.push(messages);
             if (requests.length === 1) {
                 const { state } = JSON.parse(messages[1].content);
+                assert.ok(state.updates.some(update => update.unparsed === true
+                    && update.issues.some(issue => issue.code === 'ambiguous-multiline'
+                        && issue.summaryDisposition === 'carry-raw')));
                 const content = '<npc_update name="' + state.output.name + '" timestamp="' + state.output.timestamp + '">\n'
                     + '- Relationships=\n  - Marcus= role=partner; trust=high\n'
                     + '- Beliefs= Synthetic preserved fact\n</npc_update>';

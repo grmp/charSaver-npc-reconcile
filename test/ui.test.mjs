@@ -141,6 +141,15 @@ test('missing connection explains setup, pending and protected rows have no chec
     assert.ok(ui.main.tree.some(e=>e.textContent.includes('Inside the protected recent window')));
     assert.equal(ui.action('Deactivate selected').hidden,true);
 });
+test('pending rows disclose assessment state and incomplete evidence',()=>{
+    const ui = reviewFixture(false);
+    ui.render();
+    assert.ok(ui.main.tree.some(element=>element.textContent.includes('Assessment pending')));
+    ui.scan.groups[0].parseComplete = false;
+    ui.render();
+    assert.ok(ui.main.tree.some(element=>element.textContent.includes('Assessment pending · incomplete evidence')));
+});
+
 test('filters preserve explicit selection, distinguish subset checks and explain historical risk',()=>{
     const ui = reviewFixture();
     const [a,b] = ui.scan.groups[0].candidates;
@@ -185,6 +194,36 @@ test('collapsed rows list every failed assessment threshold and concurrent local
     assert.match(failed[0],/<90%/);
     assert.match(failed[1],/>10%/);
     assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
+});
+
+test('repeated dependency sources are aggregated with full details inside the expanded row',()=>{
+    const ui = reviewFixture(), row = ui.scan.groups[0].rows[0];
+    row.reason = 'Synthetic protection';
+    row.evidenceComplete = false;
+    row.decision = null;
+    row.protections = [
+        ...[274,273,270].map(uid=>({kind:'evidence',message:'Ambiguous property boundary',scope:'dependency',
+            sourceUid:uid,sourceBlock:`${uid}:0`,blocksAssessment:true,category:'content-boundary',
+            carryable:true,summaryDisposition:'carry-raw'})),
+        {kind:'evidence',message:'Ambiguous property boundary',scope:'entry',sourceUid:30,sourceBlock:'30:0',
+            blocksAssessment:true,category:'content-boundary',carryable:true,summaryDisposition:'carry-raw'},
+    ];
+    ui.render();
+    const summary = ui.main.tree.find(element=>element.tag==='summary' && element.tree.some(child=>
+        child.tag==='b' && child.textContent.startsWith('UID ' + row.entry.uid)));
+    const lines = summary.tree.filter(element=>element.className==='nr-reason').map(element=>element.textContent);
+    assert.equal(lines.length,2);
+    assert.match(lines[0],/^• 3 × Unresolved evidence · Ambiguous property boundary · dependent evidence$/);
+    assert.match(lines[1],/UID 30.*entry scope/);
+    const details = summary.parent.tree;
+    const fullLines = details.filter(element=>element.className==='nr-reason nr-protection-detail')
+        .map(element=>element.textContent);
+    assert.equal(fullLines.length,4);
+    assert.ok(fullLines.some(line=>line.includes('UID 274')));
+    assert.ok(fullLines.some(line=>line.includes('UID 30')));
+    assert.ok(details.some(element=>element.textContent==='Protection sources · full list'));
+    assert.equal(row.protections.length,4);
+    assert.equal(row.evidenceComplete,false);
 });
 
 test('automatic assessment checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{

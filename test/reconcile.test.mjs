@@ -62,7 +62,7 @@ test('appended entries are indivisible and naming variants preserve block identi
 test('reject invalid dates, equal times, missing names, conflicting identities, malformed content', () => {
     for (const bad of [block(2),block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
         block(1,'trust=x',''),block(1)+'extra',block(1)+block(3,'trust=x','Other'),block(1,'trust=x; trust=y'),
-        block(1).replace('</npc_update>',''),block(1,'trust=x; broken')])
+        block(1).replace('</npc_update>',''),block(1,'trust=x; trust=')])
         assert.equal(analyze(book(bad,block(2)),0).groups.flatMap(g=>g.candidates).length,0);
 });
 test('assess only relevant active data and validate complete, unrounded noul scores', async () => {

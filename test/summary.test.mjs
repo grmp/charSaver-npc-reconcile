@@ -4,7 +4,8 @@ import { analyze, canonical, summaryComment } from '../analysis.js';
 import { evidence } from '../decision.js';
 import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
-import { generateSummary, parseSummaryProposal, summaryEvidence, validateSummaryContent } from '../summary.js';
+import { generateSummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
+    validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
     restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
@@ -24,6 +25,19 @@ function fixture() {
     } };
 }
 const group = data => analyze(data, 0).groups.find(candidate => candidate.name === 'Lena');
+function boundaryFixture() {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1),
+        '- Relationships=\n  - Marcus= background=shared text; trust=low\n    continued text\n- Beliefs= Keep this qualification');
+    return data;
+}
+function multiBlockBoundaryFixture() {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('low')) + '\n'
+        + block(stamp(2), '- Relationships=\n  - Marcus= background=shared text; trust=medium\n    continued text');
+    data.entries[2].content = block(stamp(3), relationships('high'));
+    return data;
+}
 function addSummary(data, uid, timestamp, disable = false) {
     data.entries[uid] = entry(uid, block(timestamp, relationships('high') + '\n- Beliefs= Preserved qualification'), {
         comment: summaryComment('Lena'), disable, key: ['Lena'],
@@ -81,6 +95,134 @@ test('summary evidence includes every active section and excludes disabled or un
     assert.equal(summaryEvidence(group(fixture()), 10).reason, 'Summary evidence exceeds the configured input limit');
     assert.equal(summaryEvidence({ ...group(fixture()), name: 'Lena\nOther' }).reason, 'Ambiguous summary identity');
 });
+test('tolerant semicolon input parses properties while strict summary output stays strict', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1),
+        '- Relationships=\n  - Marcus= background=shared text; trust=low\n  - Alex= note=foo;bar; trust=high');
+    const g = group(data), built = summaryEvidence(g), facts = Object.fromEntries(g.current.map(fact =>
+        [fact.counterpart + '/' + fact.property, fact.value]));
+    assert.equal(g.problem, '');
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.deepEqual(g.carryableIssues, []);
+    assert.ok(built.state, built.reason);
+    assert.ok(built.state.updates.every(update => update.unparsed === undefined && update.issues === undefined));
+    assert.equal(facts['Marcus/background'], 'shared text');
+    assert.equal(facts['Marcus/trust'], 'high');
+    assert.equal(facts['Alex/note'], 'foo;bar');
+    assert.equal(facts['Alex/trust'], 'high');
+    assert.equal(summaryScanProblem(analyze(data, 0)), '');
+    const literal = block(stamp(2), '- Relationships=\n  - Marcus= note=foo;bar');
+    assert.throws(() => validateSummaryContent(literal, { name: 'Lena', timestamp: stamp(2) }),
+        /Malformed property/);
+});
+test('carry-raw content boundaries keep complete evidence, coverage and scan coherence', () => {
+    const data = boundaryFixture(), scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Lena');
+    assert.match(g.problem, /Ambiguous multiline value/);
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.equal(g.rawEvidenceComplete, true);
+    const built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    const flagged = built.state.updates.find(update => update.uid === 1);
+    assert.equal(flagged.content, data.entries[1].content);
+    assert.equal(flagged.unparsed, true);
+    assert.ok(flagged.issues.some(issue => issue.code === 'ambiguous-multiline'
+        && issue.category === 'content-boundary' && issue.summaryDisposition === 'carry-raw'));
+    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.equal(summaryScanProblem(scan), '');
+    const value = proposal(built.state);
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(value), built.state));
+    const missingReason = structuredClone(value), coverage = missingReason.coverage.find(item => item.id === 'update:1');
+    coverage.disposition = 'preserved';
+    coverage.reason = '';
+    assert.throws(() => parseSummaryProposal(JSON.stringify(missingReason), built.state), /coverage/);
+    const missingMetadata = structuredClone(built.state);
+    missingMetadata.updates.find(update => update.uid === 1).issues = [];
+    const unexplained = proposal(missingMetadata), rawCoverage = unexplained.coverage.find(item => item.id === 'update:1');
+    rawCoverage.disposition = 'preserved';
+    rawCoverage.reason = '';
+    assert.throws(() => parseSummaryProposal(JSON.stringify(unexplained), missingMetadata), /coverage/);
+    assert.match(generationMessages(built.state)[0].content, /carry-raw/);
+    const validation = validationMessages(built.state, value);
+    assert.match(validation[0].content, /raw content/);
+    assert.match(validation[1].content, /"unparsed":true/);
+});
+test('carry-raw issue offsets are relative to their block in multi-block entries', () => {
+    const data = multiBlockBoundaryFixture(), g = group(data), built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    const flagged = built.state.updates.find(update => update.unparsed === true);
+    const sourceBlock = g.blocks.find(block => block.uid === 1 && block.blockIndex === 1);
+    const rawIssue = sourceBlock.issues.find(issue => issue.code === 'ambiguous-multiline');
+    const packet = flagged.issues.find(issue => issue.code === 'ambiguous-multiline');
+    assert.equal(flagged.content, sourceBlock.content);
+    assert.equal(packet.offsetBase, 'block');
+    assert.equal(packet.start, rawIssue.start - sourceBlock.start);
+    assert.equal(packet.end, rawIssue.end - sourceBlock.start);
+    assert.equal(flagged.content.slice(packet.start, packet.end),
+        data.entries[1].content.slice(rawIssue.start, rawIssue.end));
+    assert.equal(flagged.content.slice(packet.start, packet.end),
+        sourceBlock.segments[rawIssue.segmentIndex].raw);
+    assert.ok(packet.start >= 0 && packet.end <= flagged.content.length);
+    for (const mutate of [
+        issue => { issue.start = -1; },
+        issue => { issue.start = 0; issue.end = 1; },
+        issue => { issue.segmentIndex = 999; },
+    ]) {
+        const invalidScan = analyze(multiBlockBoundaryFixture(), 0), invalid = invalidScan.groups[0];
+        const issue = invalid.blocks.find(block => block.uid === 1 && block.blockIndex === 1).issues[0];
+        mutate(issue);
+        assert.match(summaryEvidence(invalid).reason, /issue offsets/i);
+        assert.match(summaryScanProblem(invalidScan), /issue offsets/i);
+    }
+});
+test('timestamp and malformed-structure blockers remain fatal with carry-raw evidence', () => {
+    const tied = boundaryFixture();
+    tied.entries[2].content = block(stamp(1), relationships('high'));
+    assert.match(summaryEvidence(group(tied)).reason, /Conflicting timestamps/);
+    assert.match(summaryScanProblem(analyze(tied, 0)), /Conflicting timestamps/);
+    const malformed = boundaryFixture();
+    malformed.entries[1].content = block(stamp(1),
+        '- Relationships=\n  - Marcus= background=shared text; trust=low\n    continued text\n  - broken row\n- Beliefs= Keep this qualification');
+    const combinedScan = analyze(malformed, 0), combined = combinedScan.groups.find(candidate => candidate.name === 'Lena');
+    assert.ok(combined.carryableIssues.some(issue => issue.code === 'ambiguous-multiline'));
+    assert.ok(combined.summaryBlockers.some(issue => issue.code.startsWith('malformed-')));
+    assert.match(summaryEvidence(combined).reason, /Malformed/);
+    assert.match(summaryScanProblem(combinedScan), /Malformed/);
+});
+test('carry-raw requires complete raw sources and exact source coverage in evidence and scan', () => {
+    const incompleteScan = analyze(boundaryFixture(), 0), incomplete = incompleteScan.groups[0];
+    incomplete.rawEvidenceComplete = false;
+    assert.match(summaryEvidence(incomplete).reason, /raw summary evidence/i);
+    assert.match(summaryScanProblem(incompleteScan), /raw summary evidence/i);
+    const missingScan = analyze(boundaryFixture(), 0), missing = missingScan.groups[0];
+    missing.evidenceSources = missing.evidenceSources.slice(1);
+    assert.match(summaryEvidence(missing).reason, /source coverage/i);
+    assert.match(summaryScanProblem(missingScan), /source coverage/i);
+    const tamperedScan = analyze(boundaryFixture(), 0), tampered = tamperedScan.groups[0];
+    const source = tampered.evidenceSources.find(candidate => candidate.coverageId === 'update:1');
+    const segment = source.segments.find(candidate => candidate.raw.length);
+    segment.raw = 'X'.repeat(segment.raw.length);
+    assert.match(summaryEvidence(tampered).reason, /raw summary evidence/i);
+    assert.match(summaryScanProblem(tamperedScan), /raw summary evidence/i);
+    const replacedScan = analyze(boundaryFixture(), 0), replaced = replacedScan.groups[0];
+    const replacedSource = replaced.evidenceSources.find(candidate => candidate.coverageId === 'update:1');
+    replacedSource.content = 'X'.repeat(replacedSource.content.length);
+    replacedSource.segments = [{ raw: replacedSource.content, start: 0, end: replacedSource.content.length }];
+    assert.match(summaryEvidence(replaced).reason, /raw summary evidence/i);
+    assert.match(summaryScanProblem(replacedScan), /raw summary evidence/i);
+});
+test('carry-raw rejects inconsistent group, block and partition metadata', () => {
+    const mismatchScan = analyze(boundaryFixture(), 0), mismatch = mismatchScan.groups[0];
+    mismatch.blocks.find(block => block.uid === 1).issues = [];
+    assert.match(summaryEvidence(mismatch).reason, /issue metadata/i);
+    assert.match(summaryScanProblem(mismatchScan), /issue metadata/i);
+    const partition = group(boundaryFixture());
+    partition.carryableIssues = [];
+    partition.problem = '';
+    assert.match(summaryEvidence(partition).reason, /issue metadata/i);
+    const unparsed = group(boundaryFixture());
+    unparsed.blocks.find(block => block.uid === 2).unparsed = true;
+    assert.match(summaryEvidence(unparsed).reason, /issue metadata/i);
+});
 test('an existing summary is the baseline and late or tied updates fail closed', () => {
     const data = fixture();
     addSummary(data, 5, stamp(2));
@@ -131,7 +273,10 @@ test('generation requires strict content, complete coverage and independent vali
     assert.match(calls[0][0].content, /semantically lossless/);
     assert.match(calls[0][0].content, /standalone prose/);
     assert.match(calls[0][0].content, /free-text profile evidence/);
+    assert.match(calls[0][0].content, /literal semicolons/);
+    assert.match(calls[0][0].content, /equals signs/);
     assert.match(calls[1][0].content, /Independently validate/);
+    assert.match(calls[1][0].content, /delimiter/);
     assert.deepEqual(result.usage, [30, 8]);
     assert.equal(result.ms, 6);
     assert.match(result.content, /^<npc_update /);

@@ -1,5 +1,5 @@
 import { canonical, hash, summaryComment } from './analysis.js';
-import { validateSummaryContent } from './summary.js';
+import { summaryBlockerReason, summaryRawEvidenceProblem, validateSummaryContent } from './summary.js';
 import { ensure } from './workflow.js';
 
 export const activationFields = Object.freeze([
@@ -157,7 +157,10 @@ export async function applySummary({ batch, name, state, content, template, data
 export function summaryScanProblem(scan) {
     if (scan.invalid.length) return 'Unresolved update identity in this book';
     for (const group of scan.groups) {
-        if (group.problem) return group.problem;
+        const problem = summaryBlockerReason(group);
+        if (problem) return problem;
+        const rawProblem = summaryRawEvidenceProblem(group);
+        if (rawProblem) return rawProblem;
         if (group.rows.some(row => row.reasons.includes('Summary coverage')))
             return 'Mixed active summary and source evidence';
     }

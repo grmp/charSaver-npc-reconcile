@@ -38,16 +38,22 @@ const scoreNames = {
     unresolvedConsequences: 'Unresolved consequences', continuityRisk: 'Continuity risk',
 };
 
+const protectionScope = protection => protection.scope === 'dependency' ? ' · dependent evidence'
+    : protection.scope === 'book' ? ' · book scope'
+    : protection.scope === 'group' ? ' · NPC scope'
+    : protection.scope === 'entry' ? ' · entry scope' : '';
 const protectionText = protection => {
     const base = reasons[protection.message] || protection.message;
     if (protection.kind !== 'evidence') return base;
     const source = protection.sourceUid == null ? '' : ` · UID ${protection.sourceUid}`;
     const block = protection.sourceBlock ? ` · Block ${protection.sourceBlock}` : '';
-    const scope = protection.scope === 'dependency' ? ' · dependent evidence'
-        : protection.scope === 'book' ? ' · book scope'
-        : protection.scope === 'group' ? ' · NPC scope'
-        : protection.scope === 'entry' ? ' · entry scope' : '';
-    return `Unresolved evidence · ${base}${source}${block}${scope}`;
+    return `Unresolved evidence · ${base}${source}${block}${protectionScope(protection)}`;
+};
+const protectionGroupText = (protection, count) => {
+    const base = reasons[protection.message] || protection.message;
+    return protection.kind === 'evidence'
+        ? `${count} × Unresolved evidence · ${base}${protectionScope(protection)}`
+        : `${count} × ${base}`;
 };
 
 export function protectionReasons(group, row) {
@@ -74,13 +80,36 @@ export function protectionReasons(group, row) {
     return lines;
 }
 
+const protectionSummary = (row, lines) => {
+    if (!row.protections?.length) return { lines, details: [] };
+    const protectionLines = row.protections.map(protectionText), groups = new Map();
+    row.protections.forEach((protection, index) => {
+        const key = JSON.stringify([protection.kind, protection.message, protection.scope,
+            protection.blocksAssessment, protection.category, protection.carryable,
+            protection.summaryDisposition]);
+        if (!groups.has(key)) groups.set(key, { protection, indices: [] });
+        groups.get(key).indices.push(index);
+    });
+    if (![...groups.values()].some(group => group.indices.length > 1)) return { lines, details: [] };
+    const summary = [];
+    for (const { protection, indices } of groups.values())
+        summary.push(indices.length === 1 ? protectionLines[indices[0]]
+            : protectionGroupText(protection, indices.length));
+    summary.push(...lines.slice(protectionLines.length));
+    return { lines: summary, details: protectionLines };
+};
+
 export function classify(group, row) {
     if (row.reason || row.evidenceComplete === false || group.profiles.length !== 1) return 'protected';
     if (!row.decision) return 'pending';
     return eligible(row) ? 'ready' : 'protected';
 }
 
-function evidence(details, row, usage) {
+function evidence(details, row, usage, protectionLines = []) {
+    if (protectionLines.length) {
+        el(details, 'small', 'Protection sources · full list');
+        for (const line of protectionLines) el(details, 'div', '• ' + line, 'nr-reason nr-protection-detail');
+    }
     const pair = el(details, 'div', '', 'nr-pair');
     const original = el(pair, 'div');
     el(original, 'small', 'Original update');
@@ -188,14 +217,17 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 const info = el(summary, 'div');
                 const stamp = row.blocks.map(b=>b.timestamp).filter(Boolean).join(', ');
                 el(info, 'b', 'UID ' + row.entry.uid + (stamp ? ' · ' + stamp.replaceAll('T',' ') : ''));
+                const reasonView = state === 'protected'
+                    ? protectionSummary(row, protectionReasons(group, row)) : { lines: [], details: [] };
                 if (state === 'protected') {
-                    const lines = protectionReasons(group, row);
-                    if (!lines.length) lines.push('Incomplete assessment');
+                    const lines = reasonView.lines.length ? reasonView.lines : ['Incomplete assessment'];
                     for (const line of lines) el(info, 'div', '• ' + line, 'nr-reason');
                 } else el(info, 'div', state === 'ready' ? 'All facts replaced · Passed assessment checks'
-                    : 'Later updates replace all relationship values', 'nr-reason');
+                    : 'Later updates replace relationship values · Assessment pending'
+                        + (group.parseComplete === false || group.currentComplete === false
+                            ? ' · incomplete evidence' : ''), 'nr-reason');
                 el(summary, 'span', '~' + row.tokens + ' tokens', 'nr-tokens');
-                evidence(details, row, usage);
+                evidence(details, row, usage, reasonView.details);
             }
         }
         update();

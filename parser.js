@@ -1,4 +1,29 @@
-export const PARSER_VERSION = 2;
+export const PARSER_VERSION = 4;
+
+const issueTypes = {
+    'ambiguous-identity': { category: 'identity', carryable: false },
+    'invalid-timestamp': { category: 'timestamp', carryable: false },
+    'unsupported-block': { category: 'envelope', carryable: false },
+    'unsupported-remainder': { category: 'envelope', carryable: false },
+    'duplicate-relationship-section': { category: 'structure', carryable: false },
+    'malformed-relationship': { category: 'structure', carryable: false },
+    'malformed-property': { category: 'structure', carryable: false },
+    'duplicate-property': { category: 'structure', carryable: false },
+    'unsupported-text': { category: 'structure', carryable: false },
+    'empty-relationship': { category: 'structure', carryable: false },
+    'ambiguous-property-boundary': { category: 'content-boundary', carryable: true },
+    'ambiguous-multiline': { category: 'content-boundary', carryable: true },
+    'unresolved-identity': { category: 'identity', carryable: false },
+    'conflicting-timestamps': { category: 'timestamp', carryable: false },
+    'conflicting-summaries': { category: 'structure', carryable: false },
+    'incomplete-evidence': { category: 'coverage', carryable: false },
+    'invalid-entry': { category: 'identity', carryable: false },
+};
+
+export function classifyIssue(code) {
+    const { category, carryable } = issueTypes[code] || { category: 'structure', carryable: false };
+    return { category, carryable, summaryDisposition: carryable ? 'carry-raw' : 'block' };
+}
 
 const closingTag = '</npc_update>';
 
@@ -32,7 +57,7 @@ function parseBlock(header, body, content, start, strict, blockIndex) {
     };
     const addIssue = (code, message, scope, segmentIndex, extra = {}) => {
         const segment = block.segments[segmentIndex];
-        block.issues.push({ code, message, scope, blockIndex, segmentIndex,
+        block.issues.push({ code, message, scope, blockIndex, segmentIndex, ...classifyIssue(code),
             start: segment?.start ?? start, end: segment?.end ?? start + content.length, ...extra });
         block.complete = false;
     };
@@ -90,23 +115,15 @@ function parseBlock(header, body, content, start, strict, blockIndex) {
 
     const propertyParts = text => {
         const parts = [];
-        let start = 0, ambiguous = false;
+        let start = 0;
         for (let index = 0; index < text.length; index++) {
-            if (text[index] !== ';' || !/^\s*[\w-]+\s*=/.test(text.slice(index + 1))) {
-                if (text[index] === ';') ambiguous = true;
-                continue;
-            }
+            // A clear key= lookahead starts a property; every other semicolon is value text.
+            if (text[index] !== ';' || !/^\s*[\w-]+\s*=/.test(text.slice(index + 1))) continue;
             parts.push({ text: text.slice(start, index), boundary: start !== 0 });
             start = index + 1;
         }
         parts.push({ text: text.slice(start), boundary: start !== 0 });
-        const multiple = parts.length > 1;
-        for (const part of parts) {
-            const equals = part.text.indexOf('=');
-            const value = equals < 0 ? '' : part.text.slice(equals + 1).trim();
-            part.ambiguousBoundary = multiple && /\s/.test(value);
-        }
-        return { parts, ambiguous: ambiguous || parts.some(part => part.ambiguousBoundary) };
+        return parts;
     };
 
     const processTolerantLine = (line, segmentIndex) => {
@@ -148,9 +165,7 @@ function parseBlock(header, body, content, start, strict, blockIndex) {
             const counterpart = row[1].trim();
             setKind(segmentIndex, 'relationship', { counterpart });
             currentRow = { indent };
-            const { parts, ambiguous } = propertyParts(row[2]);
-            if (ambiguous || parts.some(part => part.ambiguousBoundary))
-                addIssue('ambiguous-property-boundary', 'Ambiguous property boundary', 'block', segmentIndex);
+            const parts = propertyParts(row[2]);
             for (const part of parts) {
                 const text = part.text.trim(), equals = text.indexOf('=');
                 const property = equals < 0 ? '' : text.slice(0, equals).trim();
@@ -186,6 +201,11 @@ function parseBlock(header, body, content, start, strict, blockIndex) {
     addSegment('close', closingTag, start + bodyEnd);
     if (!block.facts.size && !block.other && !block.issues.length)
         addIssue('empty-relationship', 'Empty relationship', 'block', block.segments.length - 1);
+    // Raw-carryable blocks retain their text, never authoritative parsed facts.
+    if (block.issues.some(issue => issue.carryable)) {
+        block.facts.clear();
+        block.unparsed = true;
+    }
     if (block.issues.length) block.error = block.issues.map(issue => issue.message).join(' · ');
     return block;
 }
@@ -199,6 +219,7 @@ export function parseUpdateBlocks(text, { strict = true } = {}) {
         segments.push({ kind: 'raw', raw, start, end: start + raw.length });
         if (raw.trim()) issues.push({ code: 'unsupported-remainder',
             message: 'Unsupported text outside update block', scope: 'book', segmentIndex,
+            ...classifyIssue('unsupported-remainder'),
             blockSegmentIndex: null, start, end: start + raw.length, blockIndex: null });
     };
     while ((match = pattern.exec(input))) {

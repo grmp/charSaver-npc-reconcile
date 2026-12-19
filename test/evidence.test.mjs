@@ -53,8 +53,9 @@ test('parser preserves unmatched and nested input and collects multiple issues',
     assert.ok(parsed.issues.length > 0);
     const multiple = parseUpdateBlocks(block(1, '- Relationships=\n  - Marcus= trust=low; broken\n  - broken row\nplain text'), { strict: false });
     assert.ok(multiple.blocks[0].issues.length >= 2);
-    assert.ok(multiple.blocks[0].issues.some(issue => issue.code === 'ambiguous-property-boundary'));
+    assert.ok(!multiple.blocks[0].issues.some(issue => issue.code === 'ambiguous-property-boundary'));
     assert.ok(multiple.blocks[0].issues.some(issue => issue.code === 'malformed-relationship'));
+    assert.equal([...multiple.blocks[0].facts.values()].find(fact => fact.property === 'trust').value, 'low; broken');
     const issue = multiple.issues.find(issue => issue.code === 'malformed-relationship');
     assert.equal(multiple.segments[issue.segmentIndex].kind, 'block');
     assert.equal(multiple.segments[issue.segmentIndex].blockIndex, issue.blockIndex);
@@ -71,8 +72,12 @@ test('tolerant reading accepts confirmed bullet and value variants without relax
     }]);
     assert.ok(parseUpdateBlocks(text, { strict: true }).blocks[0].issues.length > 0);
     assert.throws(() => validateSummaryContent(text, { name: 'Synthetic', timestamp: '2025-01-01T10:01' }));
-    const ambiguous = parseUpdateBlocks(block(1, '- Relationships=\n  - Marcus= background=foo; trust=bar baz'), { strict: false });
-    assert.ok(ambiguous.blocks[0].issues.some(issue => issue.code === 'ambiguous-property-boundary'));
+    const clear = parseUpdateBlocks(block(1, '- Relationships=\n  - Marcus= background=foo; trust=bar baz'), { strict: false });
+    assert.equal(clear.blocks[0].issues.length, 0);
+    assert.deepEqual([...clear.blocks[0].facts.values()], [
+        { counterpart: 'Marcus', property: 'background', value: 'foo' },
+        { counterpart: 'Marcus', property: 'trust', value: 'bar baz' },
+    ]);
 });
 
 test('strict summaries reject prose after other sections and duplicate relationship sections', () => {
@@ -85,22 +90,22 @@ test('strict summaries reject prose after other sections and duplicate relations
     assert.throws(() => validateSummaryContent(duplicate, output), /Duplicate relationship section/);
 });
 
-test('older retained parser issues do not automatically protect independent newer candidates', () => {
+test('older retained fatal parser issues do not automatically protect independent newer candidates', () => {
     const data = book(
-        block(1, '- Relationships=\n  - Marcus= trust=low; broken'),
+        block(1, '- Relationships=\n  - broken row'),
         block(2, '- Relationships=\n  - Marcus= trust=medium'),
         block(3, '- Relationships=\n  - Marcus= trust=high'),
         block(4, '- Relationships=\n  - Marcus= trust=stable'),
     );
     const g = group(data);
-    assert.match(g.problem, /Ambiguous property boundary/);
+    assert.match(g.problem, /Malformed relationship/);
     assert.equal(g.assessmentProblem, '');
     assert.deepEqual(g.candidates.map(candidate => candidate.entry.uid), [2, 3]);
     const packet = evidence(g, row(g, 2), [2]);
     assert.ok(packet);
     assert.equal(packet.parseComplete, false);
-    assert.ok(packet.issues.some(issue => issue.code === 'ambiguous-property-boundary'));
-    assert.ok(packet.timeline.some(item => item.uid === 1 && item.content.includes('broken')));
+    assert.ok(packet.issues.some(issue => issue.code === 'malformed-relationship'));
+    assert.ok(packet.timeline.some(item => item.uid === 1 && item.content.includes('broken row')));
     assert.equal(evidence(g, row(g, 1), [1]), null);
     assert.ok(protectionReasons(g, row(g, 1)).some(line => line.includes('UID 1') && line.includes('Unresolved evidence')));
 });
@@ -115,7 +120,7 @@ test('newer or own parser issues protect dependent entries and block assessment'
     const data = book(
         block(1, '- Relationships=\n  - Marcus= trust=low'),
         block(2, '- Relationships=\n  - Marcus= trust=high'),
-        block(3, '- Relationships=\n  - Marcus= trust=stable; broken'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable\n    continued text'),
     );
     const g = group(data);
     assert.deepEqual(g.candidates, []);
@@ -127,7 +132,7 @@ test('newer or own parser issues protect dependent entries and block assessment'
 
 test('protection applies to the whole entry when one appended block is unresolved', () => {
     const combined = block(1, '- Relationships=\n  - Marcus= trust=low') + '\n'
-        + block(2, '- Relationships=\n  - Marcus= trust=medium; broken');
+        + block(2, '- Relationships=\n  - Marcus= trust=medium\n    continued text');
     const data = book(combined, block(3, '- Relationships=\n  - Marcus= trust=high'),
         block(4, '- Relationships=\n  - Marcus= trust=stable'));
     const g = group(data), first = row(g, 1);
@@ -194,6 +199,212 @@ test('mixed summary identities retain book-wide protection', () => {
     assert.equal(scan.invalid.length, 1);
     assert.ok(scan.groups.every(g => /Unresolved update identity/.test(g.problem)));
     assert.ok(scan.groups.every(g => g.assessmentInputs.some(entry => entry.uid === 9)));
+});
+
+test('tolerant clear delimiters parse properties and literal semicolons stay in values', () => {
+    const clearText = block(1, '- Relationships=\n  - Nick= background=shared text; trust=high');
+    const clear = parseUpdateBlocks(clearText, { strict: false });
+    assert.equal(clear.blocks[0].issues.length, 0);
+    assert.equal(clear.blocks[0].complete, true);
+    assert.notEqual(clear.blocks[0].unparsed, true);
+    assert.deepEqual([...clear.blocks[0].facts.values()], [
+        { counterpart: 'Nick', property: 'background', value: 'shared text' },
+        { counterpart: 'Nick', property: 'trust', value: 'high' },
+    ]);
+    assert.equal(clear.blocks[0].segments.map(segment => segment.raw).join(''), clearText);
+    const literalText = block(2, '- Relationships=\n  - Nick= note=foo;bar; trust=high');
+    const literal = parseUpdateBlocks(literalText, { strict: false });
+    assert.equal(literal.blocks[0].issues.length, 0);
+    assert.deepEqual([...literal.blocks[0].facts.values()], [
+        { counterpart: 'Nick', property: 'note', value: 'foo;bar' },
+        { counterpart: 'Nick', property: 'trust', value: 'high' },
+    ]);
+    assert.equal(literal.blocks[0].segments.map(segment => segment.raw).join(''), literalText);
+    const literalOnly = parseUpdateBlocks(block(3, '- Relationships=\n  - Nick= note=foo;bar'), { strict: false });
+    assert.deepEqual([...literalOnly.blocks[0].facts.values()], [
+        { counterpart: 'Nick', property: 'note', value: 'foo;bar' },
+    ]);
+    const g = group(book(clearText));
+    assert.equal(g.problem, '');
+    assert.deepEqual(g.carryableIssues, []);
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.equal(g.currentComplete, true);
+    assert.deepEqual(g.current.map(fact => [fact.counterpart, fact.property, fact.value, fact.uid]), [
+        ['Nick', 'background', 'shared text', 1],
+        ['Nick', 'trust', 'high', 1],
+    ]);
+});
+
+test('literal semicolon input does not relax strict summary output', () => {
+    const text = block(1, '- Relationships=\n  - Nick= note=foo;bar');
+    const tolerant = parseUpdateBlocks(text, { strict: false });
+    assert.equal(tolerant.blocks[0].issues.length, 0);
+    assert.deepEqual([...tolerant.blocks[0].facts.values()], [
+        { counterpart: 'Nick', property: 'note', value: 'foo;bar' },
+    ]);
+    const strict = parseUpdateBlocks(text, { strict: true });
+    assert.ok(strict.blocks[0].issues.some(issue => issue.code === 'malformed-property'));
+    assert.throws(() => validateSummaryContent(text, { name: 'Synthetic', timestamp: '2025-01-01T10:01' }),
+        /Malformed property/);
+    const clearText = block(2, '- Relationships=\n  - Nick= background=shared text; trust=high');
+    const strictClear = parseUpdateBlocks(clearText, { strict: true });
+    assert.equal(strictClear.blocks[0].issues.length, 0);
+    assert.deepEqual([...strictClear.blocks[0].facts.values()], [
+        { counterpart: 'Nick', property: 'background', value: 'shared text' },
+        { counterpart: 'Nick', property: 'trust', value: 'high' },
+    ]);
+});
+
+test('malformed properties after clear delimiters remain fatal', () => {
+    const text = block(1, '- Relationships=\n  - Nick= note=foo; trust=');
+    const parsed = parseUpdateBlocks(text, { strict: false });
+    const issue = parsed.blocks[0].issues.find(candidate => candidate.code === 'malformed-property');
+    assert.equal(issue.category, 'structure');
+    assert.equal(issue.carryable, false);
+    assert.equal(parsed.blocks[0].complete, false);
+    assert.notEqual(parsed.blocks[0].unparsed, true);
+    assert.equal(parsed.blocks[0].segments.map(segment => segment.raw).join(''), text);
+    const g = group(book(text));
+    assert.ok(g.summaryBlockers.some(candidate => candidate.code === 'malformed-property'));
+    assert.equal(g.carryableIssues.length, 0);
+    assert.equal(g.currentComplete, false);
+    assert.equal(g.current.length, 0);
+    assert.equal(g.rawEvidenceComplete, true);
+    assert.equal(evidence(g, row(g, 1), [1]), null);
+});
+
+test('residual carry-raw issues quarantine the whole block and preserve raw evidence', () => {
+    const text = block(1, '- Relationships=\n  - Nick= background=shared text; trust=high\n    continued text\n  - Alex= role=partner');
+    const parsed = parseUpdateBlocks(text, { strict: false });
+    const issue = parsed.blocks[0].issues.find(candidate => candidate.code === 'ambiguous-multiline');
+    assert.equal(issue.category, 'content-boundary');
+    assert.equal(issue.carryable, true);
+    assert.equal(issue.summaryDisposition, 'carry-raw');
+    assert.equal(parsed.blocks[0].facts.size, 0);
+    assert.equal(parsed.blocks[0].unparsed, true);
+    assert.equal(parsed.blocks[0].complete, false);
+    assert.equal(parsed.blocks[0].segments.map(segment => segment.raw).join(''), text);
+    const g = group(book(text, block(2, '- Relationships=\n  - Marcus= trust=low')));
+    assert.match(g.problem, /Ambiguous multiline value/);
+    assert.deepEqual(g.summaryBlockers, []);
+    assert.deepEqual(g.carryableIssues.map(candidate => candidate.code), ['ambiguous-multiline']);
+    assert.equal(g.rawEvidenceComplete, true);
+    const raw = g.evidenceSources.find(source => source.uid === 1);
+    assert.equal(raw.coverageId, 'update:1');
+    assert.equal(raw.content, text);
+    assert.equal(raw.segments.map(segment => segment.raw).join(''), text);
+    assert.equal(raw.blocks[0].segments.map(segment => segment.raw).join(''), text);
+    assert.equal(raw.blocks[0].unparsed, true);
+    assert.ok(raw.issues.some(candidate => candidate.code === issue.code
+        && candidate.uid === 1 && candidate.blockId === '1:0'));
+    assert.ok(g.current.every(fact => fact.uid !== 1));
+    assert.ok(g.current.some(fact => fact.uid === 2 && fact.property === 'trust' && fact.value === 'low'));
+    assert.ok(row(g, 1).protections.some(protection => protection.code === issue.code
+        && protection.blocksAssessment && protection.blocksWrite));
+});
+
+test('identity failures remain fatal and invalidate raw coverage', () => {
+    const data = book(block(1), block(2).replace('name="Synthetic" ', ''));
+    const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Synthetic');
+    const invalid = scan.invalid.find(candidate => candidate.entry.uid === 2);
+    assert.ok(invalid.evidenceIssues.some(issue => issue.code === 'ambiguous-identity'
+        && issue.category === 'identity' && !issue.carryable));
+    assert.ok(g.summaryBlockers.some(issue => issue.code === 'unresolved-identity'
+        && issue.category === 'identity' && !issue.carryable));
+    assert.equal(g.rawEvidenceComplete, false);
+    assert.equal(g.carryableIssues.length, 0);
+});
+
+test('timestamp ties and invalid timestamps stay fatal even when raw text is complete', () => {
+    const tied = group(book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(1, '- Relationships=\n  - Marcus= trust=high'),
+    ));
+    const tie = tied.issues.find(issue => issue.code === 'conflicting-timestamps');
+    assert.equal(tie.category, 'timestamp');
+    assert.equal(tie.carryable, false);
+    assert.equal(tie.summaryDisposition, 'block');
+    assert.deepEqual(new Set(tie.sourceUids), new Set([1, 2]));
+    assert.ok(tied.summaryBlockers.includes(tie));
+    assert.equal(tied.rawEvidenceComplete, true);
+    const invalid = group(book(block(1), block(2).replace('10:02', '25:02')));
+    const invalidIssue = invalid.issues.find(issue => issue.code === 'invalid-timestamp');
+    assert.equal(invalidIssue.category, 'timestamp');
+    assert.equal(invalidIssue.carryable, false);
+    assert.ok(invalid.summaryBlockers.includes(invalidIssue));
+    assert.equal(invalid.rawEvidenceComplete, true);
+    assert.equal(evidence(invalid, row(invalid, 1), [1]), null);
+});
+
+test('envelope failures stay fatal and invalid entries cannot claim complete raw coverage', () => {
+    const nested = group(book(block(1).replace('</npc_update>', '<npc>nested</npc></npc_update>')));
+    const unsupported = nested.issues.find(issue => issue.code === 'unsupported-block');
+    assert.equal(unsupported.category, 'envelope');
+    assert.equal(unsupported.carryable, false);
+    assert.ok(nested.summaryBlockers.includes(unsupported));
+    assert.equal(nested.rawEvidenceComplete, true);
+    const data = book(block(1), block(2) + '\noutside');
+    const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Synthetic');
+    const invalid = scan.invalid.find(candidate => candidate.entry.uid === 2);
+    assert.ok(invalid.evidenceIssues.some(issue => issue.code === 'unsupported-remainder'
+        && issue.category === 'envelope' && !issue.carryable));
+    assert.equal(g.rawEvidenceComplete, false);
+    assert.ok(g.summaryBlockers.some(issue => issue.code === 'unresolved-identity'));
+});
+
+test('malformed relationship UID 189 is a fatal structural blocker', () => {
+    const data = { entries: {
+        0: entry(0, '<npc name="Synthetic">Synthetic profile</npc>'),
+        189: entry(189, block(1, '- Relationships=\n  - broken row')),
+    } };
+    const g = group(data), malformed = g.issues.find(issue => issue.code === 'malformed-relationship');
+    assert.equal(malformed.category, 'structure');
+    assert.equal(malformed.carryable, false);
+    assert.equal(malformed.summaryDisposition, 'block');
+    assert.ok(g.summaryBlockers.includes(malformed));
+    assert.equal(g.carryableIssues.length, 0);
+    assert.ok(row(g, 189).protections.some(protection => protection.code === 'malformed-relationship'
+        && protection.scope === 'entry' && protection.blocksWrite));
+    assert.equal(evidence(g, row(g, 189), [189]), null);
+    const mixed = group(book(block(1,
+        '- Relationships=\n  - Nick= background=shared text; trust=high\n    continued text\n  - broken row')));
+    assert.ok(mixed.carryableIssues.some(issue => issue.code === 'ambiguous-multiline'));
+    assert.ok(mixed.summaryBlockers.some(issue => issue.code === 'malformed-relationship'));
+    assert.equal(mixed.rawEvidenceComplete, true);
+});
+
+test('dependent evidence keeps its source without an incomplete-evidence cascade', () => {
+    const data = book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=medium'),
+        block(3, '- Relationships=\n  - Marcus= trust=stable\n    continued text'),
+    );
+    const g = group(data), dependent = row(g, 1);
+    const protection = dependent.protections.find(candidate => candidate.code === 'ambiguous-multiline'
+        && candidate.scope === 'dependency');
+    assert.equal(protection.sourceUid, 3);
+    assert.equal(protection.category, 'content-boundary');
+    assert.equal(protection.carryable, true);
+    assert.equal(protection.blocksAssessment, true);
+    assert.equal(protection.blocksWrite, true);
+    assert.ok(!dependent.protections.some(candidate => candidate.code === 'incomplete-evidence'));
+    assert.ok(protectionReasons(g, dependent).some(line => line.includes('UID 3')
+        && line.includes('dependent evidence')));
+    assert.equal(evidence(g, dependent, [1]), null);
+    assert.equal(g.rawEvidenceComplete, true);
+    assert.deepEqual(g.summaryBlockers, []);
+});
+
+test('invalid blocks do not create a redundant incomplete-evidence cascade', () => {
+    const text = block(1, '- Relationships=\n  - Marcus= trust=low; trust=high');
+    const parsed = parseUpdateBlocks(text, { strict: false });
+    assert.ok(parsed.blocks[0].issues.some(issue => issue.code === 'duplicate-property' && !issue.carryable));
+    assert.ok(parsed.blocks[0].facts.size > 0);
+    const g = group(book(text)), candidate = row(g, 1);
+    assert.ok(candidate.protections.some(protection => protection.code === 'duplicate-property'));
+    assert.ok(!candidate.protections.some(protection => protection.code === 'incomplete-evidence'));
+    assert.ok(g.summaryBlockers.some(issue => issue.code === 'duplicate-property'));
+    assert.equal(evidence(g, candidate, [1]), null);
 });
 
 test('all UID fingerprints are checked before any write or journal I/O', async () => {
