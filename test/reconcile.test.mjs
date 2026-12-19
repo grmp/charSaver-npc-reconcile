@@ -250,7 +250,7 @@ test('concurrent changes abort and ambiguous interrupted saves cannot be undone'
     assert.deepEqual((await restorable(p.batch,p.stored,[p.batch])).map(i=>i.uid),[1]);
 });
 test('no full-book save interface in extension',async()=>{
-    for (const path of ['host','index','workflow','analysis','decision','profile-connection','summary','summary-workflow'])
+    for (const path of ['host','index','workflow','analysis','decision','parser','profile-connection','summary','summary-workflow'])
         assert.doesNotMatch(await readFile(new URL('../'+path+'.js', import.meta.url),'utf8'),/saveWorldInfo|worldinfo\/edit/);
 });
 test('no dispatch on missing scores, cache mismatch or changed selection',async()=>{

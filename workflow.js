@@ -1,5 +1,5 @@
-import { analyze, canonical, hash } from './analysis.js';
-import { assess, evidence, scoreProblem } from './decision.js';
+import { ANALYSIS_VERSION, analyze, canonical, hash } from './analysis.js';
+import { EVIDENCE_VERSION, assess, evidence, scoreProblem } from './decision.js';
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const ids = rows => rows.map(r => r.entry.uid).sort((a,b) => a-b);
@@ -15,7 +15,10 @@ export function chatScanDecision(chat, previous, interval) {
 
 // Automatic scans reuse assessment results while a group's profile and update entries stay unchanged.
 export const assessmentMark = async group => ({
-    mark: await hash([group.profiles, group.rows.map(r => r.entry), (group.summaries || []).map(r => r.entry)]),
+    mark: await hash([ANALYSIS_VERSION, EVIDENCE_VERSION, group.profiles,
+        group.rows.map(r => r.entry), (group.summaries || []).map(r => r.entry),
+        group.rows.map(r => ({ uid: r.entry.uid, replacements: r.replacements, protections: r.protections })),
+        group.issues || [], group.assessmentInputs || [], group.current || []]),
     candidates: group.candidates.map(r => r.entry.uid),
     decisions: Object.fromEntries(group.candidates.filter(r => r.decision)
         .map(r => [r.entry.uid, r.decision])),
@@ -41,14 +44,16 @@ export async function evaluate(group, rows, config, signal, check, report, reque
     for (const row of rows) {
         await check();
         report(row);
-        const decision = await assess(config, evidence(group, row, removals), signal, request);
+        const state = evidence(group, row, removals);
+        const decision = await assess(config, state, signal, request);
         await check();
-        row.decision = { ...decision, removals };
+        row.decision = { ...decision, removals, evidenceMark: state ? await hash(state) : null };
     }
 }
 
 export function eligible(row) {
-    return !row.reason && !!row.decision && !row.decision.reason && !scoreProblem(row.decision.scores);
+    return row.evidenceComplete !== false && !row.reason && !!row.decision
+        && !row.decision.reason && !scoreProblem(row.decision.scores);
 }
 export function needsAssessment(rows) {
     const set = canonical(ids(rows));
@@ -104,17 +109,46 @@ export async function restorable(batch, data, history) {
     return items;
 }
 
+async function preflight(rows, data, recent) {
+    const selectedIds = ids(rows);
+    ensure(rows.length && new Set(selectedIds).size === selectedIds.length, 'Invalid selection.');
+    ensure(rows.every(row => eligible(row) && row.decision?.evidenceMark), 'Assessment or profile missing.');
+    ensure(rows.every(row => (row.replacements || []).every(replacement =>
+        !selectedIds.includes(replacement.to.uid))), 'Replacement witness is also selected.');
+    const groups = analyze(data, recent).groups, seen = new Set();
+    for (const group of groups) {
+        const selected = rows.filter(row => row.name === group.name);
+        if (!selected.length) continue;
+        for (const row of selected) seen.add(row.entry.uid);
+        ensure(group.profiles.length === 1, 'Assessment or profile missing.');
+        const removalIds = ids(selected);
+        ensure(!needsAssessment(selected), 'Assess the exact selection first.');
+        for (const row of selected) {
+            const current = group.rows.find(candidate => candidate.entry.uid === row.entry.uid);
+            ensure(current && !current.reason && group.candidates.some(candidate =>
+                candidate.entry.uid === row.entry.uid), 'Assessment or profile missing.');
+            const state = evidence(group, current, removalIds);
+            ensure(state && await hash(state) === row.decision.evidenceMark,
+                'Assessment evidence changed. Assess the exact selection again.');
+            ensure(current.replacements.every(replacement => !removalIds.includes(replacement.to.uid)),
+                'Replacement witness is also selected.');
+        }
+    }
+    ensure(seen.size === rows.length, 'Assessment or profile missing.');
+}
+
 export async function apply({ batch, items, rows, undo = false, data, recent, io }) {
     const expected = structuredClone(data);
+    for (const item of items) {
+        const entry = expected.entries[item.uid];
+        ensure(entry && item.before === false && item.status === (undo ? 'verified' : 'pending'),
+            'Entry status changed before write preflight.');
+        ensure(await hash(entry) === (undo ? item.disabled : item.fingerprint),
+            'Entry changed before write preflight.');
+    }
     if (!undo) {
         ensure(rows.length && canonical(ids(rows)) === canonical(items.map(i => i.uid).sort((a,b)=>a-b)));
-        const groups = analyze(data, recent).groups;
-        ensure(rows.every(r => eligible(r) && groups.some(g => g.name === r.name && g.profiles.length === 1
-            && g.candidates.some(candidate => candidate.entry.uid === r.entry.uid))), 'Assessment or profile missing.');
-        for (const g of groups) {
-            const selected = rows.filter(r => r.name === g.name);
-            ensure(!needsAssessment(selected), 'Assess the exact selection first.');
-        }
+        await preflight(rows, data, recent);
     }
     batch.status = undo ? 'restoring' : 'applying';
     io.persist();

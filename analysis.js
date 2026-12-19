@@ -1,4 +1,7 @@
-// Treat XML-like tracker text as data. Never load it into the browser DOM.
+import { attrs, PARSER_VERSION, parseUpdateBlocks } from './parser.js';
+
+export { parseUpdateBlocks } from './parser.js';
+export const ANALYSIS_VERSION = `2.${PARSER_VERSION}`;
 export const estimate = text => Math.ceil(text.length / 4);
 export const summaryComment = name => 'Update ' + name + ' Summary';
 export const canonical = value => JSON.stringify(value, (_, v) =>
@@ -27,73 +30,53 @@ export function resolveBook(settings = {}, metadata = {}, cards = [], id, manual
     return { book: book || '', scope: 'Character' };
 }
 
-function attrs(raw) {
-    const fields = Object.create(null);
-    while (raw.trim()) {
-        const match = /^\s+([\w-]+)\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')/.exec(raw);
-        if (!match || Object.hasOwn(fields, match[1])) return {};
-        fields[match[1]] = match[2] ?? match[3];
-        raw = raw.slice(match[0].length);
-    }
-    return fields;
-}
-function validTime(t) {
-    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(t)) return false;
-    const date = new Date(t + 'Z');
-    return Number.isFinite(+date) && date.toISOString().startsWith(t + (t.length === 16 ? ':' : '.'));
-}
-function parseBlock(header, body) {
-    const { name, timestamp, ...extra } = attrs(header);
-    const facts = new Map();
-    const block = { name, timestamp, facts, other: false };
-    if (!name?.trim() || name !== name.trim()) block.error = 'Ambiguous identity';
-    else if (!validTime(timestamp)) block.error = 'Invalid timestamp';
-    else if (Object.keys(extra).length || !body.trim() || /<\/?[a-z]/i.test(body)) block.error = 'Unsupported block';
-    let relationships = false;
-    for (const line of body.trimEnd().split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        if (/^- Relationships=\s*$/.test(line)) {
-            if (facts.size || relationships) block.error = 'Duplicate relationship section';
-            relationships = true;
-        } else if (/^- [^=]+=/.test(line)) {
-            block.other = true;
-            relationships = false;
-        } else if (relationships) {
-            const row = /^\s+- ([^=;]+)=(.+)$/.exec(line);
-            if (!row || !row[1].trim()) { block.error = 'Malformed relationship'; continue; }
-            for (const part of row[2].split(';')) {
-                const pair = /^([\w-]+)\s*=\s*([^=]+)$/.exec(part.trim());
-                if (!pair?.[2].trim()) { block.error = 'Malformed property'; continue; }
-                const counterpart = row[1].trim(), property = pair[1];
-                const key = JSON.stringify([counterpart, property]);
-                if (facts.has(key)) block.error = 'Duplicate property';
-                facts.set(key, { counterpart, property, value: pair[2].trim() });
-            }
-        } else if (!block.other) block.error = 'Unsupported text';
-    }
-    if (!facts.size && !block.other) block.error ||= 'Empty relationship';
-    return block;
-}
-
-export function parseUpdateBlocks(text) {
-    const blocks = [];
-    const remainder = String(text).replace(/<npc_update(\s[^>]*)>([\s\S]*?)<\/npc_update>/g,
-        (content, header, body) => {
-            blocks.push({ ...parseBlock(header, body), content });
-            return '';
-        });
-    return { blocks, remainder };
-}
+const time = block => Date.parse(block.timestamp + 'Z');
+const finiteTime = block => Number.isFinite(time(block));
+const unique = values => [...new Set(values.filter(Boolean))];
+const makeIssue = (code, message, scope, extra = {}) => ({ code, message, scope, kind: 'evidence', ...extra });
+const evidenceProtection = (issue, scope = issue.scope) => ({
+    code: issue.code, message: issue.message, scope, kind: 'evidence',
+    sourceUid: issue.uid ?? null, sourceBlock: issue.blockId ?? null,
+    blocksAssessment: true, blocksWrite: true,
+});
+const policyProtection = (code, message, uid, blocksAssessment = false) => ({
+    code, message, scope: 'entry', kind: 'policy', sourceUid: uid, sourceBlock: null,
+    blocksAssessment, blocksWrite: true,
+});
+const normalizeBlock = (block, uid) => {
+    const blockId = `${uid}:${block.blockIndex}`;
+    return { ...block, uid, blockId,
+        issues: block.issues.map(issue => ({ ...issue, uid, blockId })) };
+};
+const finalizeRow = row => {
+    row.reasons = unique(row.protections.map(protection => protection.message));
+    row.reason = row.reasons[0] || '';
+    row.assessmentProblem = unique(row.protections.filter(protection => protection.blocksAssessment)
+        .map(protection => protection.message)).join(' · ');
+    row.evidenceComplete = !row.protections.some(protection => protection.blocksAssessment);
+    row.parseComplete = row.blocks.every(block => block.complete)
+        && !row.protections.some(protection => protection.kind === 'evidence');
+};
+const invalidateRow = (row, message) => {
+    row.reason = message;
+    row.reasons = [message];
+    row.protections = [{ code: 'invalid-entry', message, scope: 'book', kind: 'evidence',
+        sourceUid: row.entry.uid, sourceBlock: null, blocksAssessment: true, blocksWrite: true }];
+    row.assessmentProblem = message;
+    row.evidenceComplete = false;
+    row.parseComplete = false;
+};
 
 export function analyze(data, recent = 2) {
     const groups = new Map(), invalid = [];
     function group(name) {
-        if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], summaries: [], blocks: [], current: [] });
+        if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], summaries: [], blocks: [],
+            current: [], issues: [], assessmentInputs: [] });
         return groups.get(name);
     }
     for (const [id, entry] of Object.entries(data.entries)) {
         if (entry.disable) continue;
-        const text = String(entry.content ?? '').trim();
+        const rawText = String(entry.content ?? ''), text = rawText.trim();
         const comment = String(entry.comment || '');
         const summary = /^Update (.+) Summary$/.exec(comment);
         const profile = /^<npc\s([^>]*)>([\s\S]+)<\/npc>$/.exec(text);
@@ -102,64 +85,117 @@ export function analyze(data, recent = 2) {
             if (name && profile[2].trim()) group(name).profiles.push(entry);
             continue;
         }
-        if (!summary && !/<\/?npc_update\b/i.test(text) && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(comment)) continue;
-        const { blocks, remainder } = parseUpdateBlocks(text);
+        if (!summary && !/<\/?npc_update\b/i.test(text)
+            && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(comment)) continue;
+        const parsed = parseUpdateBlocks(rawText, { strict: Boolean(summary) });
+        const blocks = parsed.blocks.map(block => normalizeBlock(block, entry.uid));
         const name = blocks[0]?.name;
-        const row = { entry, name, blocks, replacements: [], tokens: estimate(text), summary: Boolean(summary) };
+        const row = { entry, name, blocks, remainder: parsed.remainder, replacements: [], tokens: estimate(text),
+            summary: Boolean(summary), protections: [], reasons: [], reason: '', assessmentProblem: '',
+            evidenceComplete: true, parseComplete: true };
         const validUid = Number.isSafeInteger(entry.uid) && String(entry.uid) === id && entry.disable === false;
+        const consistentName = blocks.length && blocks.every(block => block.name === name) ? name : null;
+        const consistentIdentity = consistentName && !parsed.remainder.trim() ? consistentName : null;
+        row.identityName = summary
+            ? (blocks.length === 1 && consistentIdentity === summary[1] ? summary[1] : null)
+            : consistentIdentity;
         if (summary) {
-            if (blocks.length !== 1 || name !== summary[1] || blocks[0]?.error || remainder.trim() || !validUid) {
-                row.reason = 'Ambiguous summary identity or malformed entry';
+            if (blocks.length !== 1 || name !== summary[1] || blocks[0]?.issues.length
+                || parsed.remainder.trim() || !validUid) {
+                invalidateRow(row, 'Ambiguous summary identity or malformed entry');
                 invalid.push(row);
                 continue;
             }
             group(name).summaries.push(row);
             continue;
         }
-        if (!name || blocks.some(b => b.name !== name) || remainder.trim() || !validUid) {
-            row.reason = 'Ambiguous identity or malformed entry';
+        if (!name || blocks.some(block => block.name !== name) || parsed.remainder.trim() || !validUid) {
+            invalidateRow(row, 'Ambiguous identity or malformed entry');
             invalid.push(row);
             continue;
         }
         const g = group(name);
         g.rows.push(row);
-        g.blocks.push(...blocks.map(b => ({ ...b, uid: entry.uid })));
+        g.blocks.push(...blocks);
     }
     const results = [...groups.values()].filter(g => g.rows.length || g.summaries.length);
+    const resultNames = new Set(results.map(g => g.name));
+    const unassignedInvalid = invalid.filter(row => !row.identityName || !resultNames.has(row.identityName));
     for (const g of results) {
-        const latest = new Map();
-        const time = b => Date.parse(b.timestamp + 'Z');
-        g.blocks.sort((a,b) => time(b) - time(a));
-        const tied = g.blocks.some((b,i) => i && time(b) === time(g.blocks[i-1]));
-        const problems = new Set(g.blocks.map(b => b.error).filter(Boolean));
-        if (invalid.length) problems.add('Unresolved update identity in this book');
-        if (tied) problems.add('Conflicting timestamps');
-        if (g.summaries.length > 1) problems.add('Conflicting active summaries');
-        const summaryTimes = g.summaries.map(s => time(s.blocks[0]));
+        const assignedInvalid = invalid.filter(row => row.identityName === g.name);
+        const relevantInvalid = [...assignedInvalid, ...unassignedInvalid];
+        const invalidIssues = relevantInvalid.map(row => makeIssue('unresolved-identity',
+            'Unresolved update identity in this book', assignedInvalid.includes(row) ? 'group' : 'book',
+            { uid: row.entry.uid, blockId: null }));
+        g.assessmentInputs = [...g.rows.map(row => row.entry), ...g.summaries.map(row => row.entry),
+            ...relevantInvalid.map(row => row.entry)];
+        g.blocks.sort((a, b) => {
+            const left = time(a), right = time(b);
+            return Number.isFinite(left) && Number.isFinite(right) ? right - left : 0;
+        });
+        const timedBlocks = g.blocks.filter(finiteTime);
+        const tied = timedBlocks.some((block, index) => index && time(block) === time(timedBlocks[index - 1]));
+        const issues = [...g.blocks.flatMap(block => block.issues), ...invalidIssues];
+        if (tied) issues.push(makeIssue('conflicting-timestamps', 'Conflicting timestamps', 'group'));
+        if (g.summaries.length > 1)
+            issues.push(makeIssue('conflicting-summaries', 'Conflicting active summaries', 'group'));
+        g.issues = issues;
+        g.problem = unique(issues.map(issue => issue.message)).join(' · ');
+        g.assessmentProblem = unique(issues.filter(issue => issue.scope !== 'block')
+            .map(issue => issue.message)).join(' · ');
+        const summaryTimes = g.summaries.map(summary => time(summary.blocks[0])).filter(Number.isFinite);
         const summaryTime = summaryTimes.length ? Math.max(...summaryTimes) : -Infinity;
         g.summaryTimestamp = g.summaries.length === 1 ? g.summaries[0].blocks[0].timestamp : '';
-        g.problem = [...problems].join(' · ');
-        const protectedIds = new Set(g.blocks.slice(0, recent).map(b => b.uid));
-        for (const b of g.blocks) for (const [key, fact] of b.facts) {
-            if (!latest.has(key)) latest.set(key, { ...fact, uid: b.uid, timestamp: b.timestamp });
+        const latest = new Map();
+        for (const block of g.blocks) {
+            if (!block.complete || !finiteTime(block)) continue;
+            for (const [key, fact] of block.facts) if (!latest.has(key))
+                latest.set(key, { ...fact, uid: block.uid, timestamp: block.timestamp });
         }
         g.current = [...latest.values()];
-        for (const r of g.rows) {
-            const uid = r.entry.uid;
-            const reasons = new Set(problems);
-            if (protectedIds.has(uid)) reasons.add('Recent update');
-            if (r.blocks.some(b => time(b) <= summaryTime)) reasons.add('Summary coverage');
-            if (r.blocks.some(b => b.other)) reasons.add('Other attributes');
-            for (const b of r.blocks) for (const [key, fact] of b.facts) {
-                const to = latest.get(key);
-                if (to.uid === uid || time(to) <= time(b)) reasons.add('Current information');
-                else r.replacements.push({ from: { ...fact, timestamp: b.timestamp }, to });
+        g.currentComplete = g.blocks.every(block => block.complete && finiteTime(block));
+        g.parseComplete = g.currentComplete && g.summaries.every(summary =>
+            summary.blocks.every(block => block.complete && finiteTime(block)));
+        const protectedIds = new Set(timedBlocks.slice(0, recent).map(block => block.uid));
+        for (const row of g.rows) {
+            const uid = row.entry.uid;
+            const add = protection => {
+                const key = JSON.stringify([protection.code, protection.message, protection.scope,
+                    protection.sourceUid, protection.sourceBlock, protection.blocksAssessment]);
+                if (!row.protections.some(existing => JSON.stringify([existing.code, existing.message,
+                    existing.scope, existing.sourceUid, existing.sourceBlock, existing.blocksAssessment]) === key))
+                    row.protections.push(protection);
+            };
+            for (const issue of issues.filter(issue => issue.scope !== 'block'))
+                add(evidenceProtection(issue));
+            if (protectedIds.has(uid)) add(policyProtection('recent-update', 'Recent update', uid));
+            if (row.blocks.some(block => finiteTime(block) && time(block) <= summaryTime))
+                add(policyProtection('summary-coverage', 'Summary coverage', uid));
+            if (row.blocks.some(block => block.other)) add(policyProtection('other-attributes', 'Other attributes', uid));
+            // Issue-bearing blocks are excluded from latest witnesses and cannot be candidates.
+            // Only issues older than every block in this entry are independent; newer or own
+            // issues retain dependency protection because they may change current evidence.
+            for (const block of g.blocks) for (const issue of block.issues.filter(issue => issue.scope === 'block')) {
+                const own = row.blocks.some(candidate => candidate.blockId === block.blockId);
+                const dependent = own || row.blocks.some(candidate => !finiteTime(candidate) || !finiteTime(block)
+                    || time(block) >= time(candidate));
+                if (dependent) add(evidenceProtection(issue, own ? 'entry' : 'dependency'));
             }
-            if (!r.replacements.length && !reasons.size) reasons.add('No replacement evidence');
-            r.reasons = [...reasons];
-            r.reason = r.reasons[0] || '';
+            for (const block of row.blocks) for (const [key, fact] of block.facts) {
+                const to = latest.get(key);
+                if (!to) {
+                    add(policyProtection('incomplete-evidence', 'Incomplete evidence', uid, true));
+                    continue;
+                }
+                if (to.uid === uid || !finiteTime(block) || !finiteTime(to) || time(to) <= time(block))
+                    add(policyProtection('current-information', 'Current information', uid));
+                else row.replacements.push({ from: { ...fact, timestamp: block.timestamp }, to });
+            }
+            if (!row.replacements.length && !row.protections.length)
+                add(policyProtection('no-replacement-evidence', 'No replacement evidence', uid));
+            finalizeRow(row);
         }
-        g.candidates = g.rows.filter(r => !r.reason);
+        g.candidates = g.rows.filter(row => !row.reason);
     }
     return { groups: results, invalid };
 }

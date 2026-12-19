@@ -115,6 +115,8 @@ test('summary content validation requires one exact standard npc_update', () => 
         valid.replace(stamp(2), stamp(3)), valid.replace('<npc_update ', '<npc_update extra="x" '), valid + '\n' + valid,
         valid.replace('</npc_update>', '<npc>nested</npc></npc_update>')])
         assert.throws(() => validateSummaryContent(invalid, output));
+    const preamble = valid.replace('\n- Relationships=', '\nCopied profile prose\n- Relationships=');
+    assert.throws(() => validateSummaryContent(preamble, output), /Unsupported text/);
 });
 test('generation requires strict content, complete coverage and independent validation', async () => {
     const state = summaryEvidence(group(fixture())).state;
@@ -127,6 +129,8 @@ test('generation requires strict content, complete coverage and independent vali
     const result = await generateSummary(state, {}, null, request);
     assert.equal(calls.length, 2);
     assert.match(calls[0][0].content, /semantically lossless/);
+    assert.match(calls[0][0].content, /standalone prose/);
+    assert.match(calls[0][0].content, /free-text profile evidence/);
     assert.match(calls[1][0].content, /Independently validate/);
     assert.deepEqual(result.usage, [30, 8]);
     assert.equal(result.ms, 6);
@@ -180,6 +184,30 @@ test('connection profiles expose no secrets and requests normalize output and fa
     }), /Ambiguous/);
     await assert.rejects(requestProfile({ service, profileId: 7, maxTokens: 100, timeout: 1 },
         [{ role: 'user', content: 'Synthetic' }], null), /Check summary profile/);
+});
+test('raw connection diagnostics distinguish token limits and normalize successful responses', async () => {
+    let options;
+    const limited = { sendRequest: async (id, messages, maxTokens, received) => {
+        options = received;
+        return { choices: [{ finish_reason: 'length', message: { content: null, reasoning: 'Synthetic reasoning' } }],
+            usage: { prompt_tokens: 24, completion_tokens: maxTokens } };
+    } };
+    await assert.rejects(requestProfile({ service: limited, profileId: 'p1', maxTokens: 64, timeout: 1, extractData: false },
+        [{ role: 'user', content: 'Synthetic request' }], null), /token limit/);
+    assert.equal(options.extractData, false);
+    const service = { sendRequest: async () => ({ choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 4, completion_tokens: 2 } }) };
+    const result = await requestProfile({ service, profileId: 'p1', maxTokens: 100, timeout: 1, extractData: false },
+        [{ role: 'user', content: 'Synthetic request' }], null);
+    assert.equal(result.text, '{"ok":true}');
+    assert.deepEqual(result.usage, [4, 2]);
+});
+test('summary connection test budget allows reasoning without exceeding the configured cap', async () => {
+    const { summaryTestTokens } = await import('../profile-connection.js');
+    assert.equal(typeof summaryTestTokens, 'function');
+    assert.equal(summaryTestTokens(40960), 512);
+    assert.equal(summaryTestTokens(64), 64);
+    assert.throws(() => summaryTestTokens(0), /output tokens/);
 });
 test('outer cancellation normalizes provider errors without exposing their text', async () => {
     const controller = new AbortController();

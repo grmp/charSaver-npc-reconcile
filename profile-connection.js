@@ -1,3 +1,23 @@
+const responseErrors = new WeakSet();
+const responseError = message => {
+    const error = Error(message);
+    responseErrors.add(error);
+    return error;
+};
+
+function responseDetails(result) {
+    const choice = Array.isArray(result?.choices) ? result.choices[0]
+        : Array.isArray(result?.results) ? result.results[0] : null;
+    const message = choice?.message;
+    const text = typeof result === 'string' ? result
+        : message?.content ?? choice?.text ?? result?.content ?? result?.text;
+    const raw = result?.usage, input = raw?.input_tokens ?? raw?.prompt_tokens;
+    const output = raw?.output_tokens ?? raw?.completion_tokens;
+    const usage = [input, output].every(n => Number.isSafeInteger(n) && n >= 0) ? [input, output] : null;
+    return { text, usage, finishReason: choice?.finish_reason ?? choice?.native_finish_reason,
+        reasoning: message?.reasoning ?? result?.reasoning };
+}
+
 export function supportedProfiles(c, service) {
     if (c.extensionSettings.disabledExtensions?.includes('connection-manager'))
         throw Error('Connection Manager is unavailable');
@@ -12,16 +32,23 @@ export function supportedProfiles(c, service) {
     return profiles;
 }
 
-export function profileConfig({ service, profileId, maxTokens, timeout }) {
+export function profileConfig({ service, profileId, maxTokens, timeout, extractData = true }) {
     if (typeof service?.sendRequest !== 'function' || typeof profileId !== 'string' || !profileId.trim()
         || !Number.isSafeInteger(maxTokens) || maxTokens <= 0 || maxTokens > 128000
-        || !Number.isFinite(timeout) || timeout <= 0 || timeout > 600)
+        || !Number.isFinite(timeout) || timeout <= 0 || timeout > 600 || typeof extractData !== 'boolean')
         throw Error('Check summary profile, output tokens and timeout');
-    return { service, profileId: profileId.trim(), maxTokens, timeout };
+    return { service, profileId: profileId.trim(), maxTokens, timeout, extractData };
+}
+
+export function summaryTestTokens(maxTokens) {
+    const value = Number(maxTokens);
+    if (!Number.isSafeInteger(value) || value <= 0 || value > 128000)
+        throw Error('Check summary profile, output tokens and timeout');
+    return Math.min(512, value);
 }
 
 export async function requestProfile(config, messages, signal) {
-    const { service, profileId, maxTokens, timeout } = profileConfig(config);
+    const { service, profileId, maxTokens, timeout, extractData } = profileConfig(config);
     if (!Array.isArray(messages) || !messages.length || messages.some(message =>
         !['system', 'user'].includes(message.role) || typeof message.content !== 'string'))
         throw Error('Invalid summary request');
@@ -32,16 +59,19 @@ export async function requestProfile(config, messages, signal) {
     try {
         signal?.throwIfAborted();
         const result = await service.sendRequest(profileId, messages, maxTokens, {
-            stream: false, signal: controller.signal, extractData: true,
+            stream: false, signal: controller.signal, extractData,
             includePreset: true, includeInstruct: true,
         });
         controller.signal.throwIfAborted();
-        const text = typeof result === 'string' ? result : result?.content ?? result?.text;
-        if (typeof text !== 'string' || !text.trim()) throw Error('Empty summary response');
-        const raw = result?.usage, input = raw?.input_tokens ?? raw?.prompt_tokens;
-        const output = raw?.output_tokens ?? raw?.completion_tokens;
-        const usage = [input, output].every(n => Number.isSafeInteger(n) && n >= 0) ? [input, output] : null;
-        return { text, usage, ms: Math.round(performance.now() - start) };
+        const response = responseDetails(result);
+        if (typeof response.text !== 'string' || !response.text.trim()) {
+            if (response.finishReason === 'length')
+                throw responseError('Summary response reached the token limit; increase Summary max output tokens');
+            if (typeof response.reasoning === 'string' && response.reasoning.trim())
+                throw responseError('Summary response contained reasoning but no content; increase Summary max output tokens');
+            throw responseError('Empty summary response');
+        }
+        return { text: response.text, usage: response.usage, ms: Math.round(performance.now() - start) };
     } catch (error) {
         if (signal?.aborted) {
             const cancelled = Error('Summary request cancelled');
@@ -49,6 +79,7 @@ export async function requestProfile(config, messages, signal) {
             throw cancelled;
         }
         if (controller.signal.aborted) throw Error('Summary request timed out');
+        if (responseErrors.has(error)) throw error;
         throw Error('Summary connection or response failure');
     } finally {
         clearTimeout(timer);

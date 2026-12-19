@@ -51,7 +51,7 @@ const data = { entries: {
     1: entry(1, block(1), 'Update #1 for Lena'),
     2: entry(2, block(2), 'Update #2 for Lena'),
 } };
-const storage = new Map(), warnings = [], confirmations = [], requests = [], writes = [];
+const storage = new Map(), warnings = [], confirmations = [], requests = [], connectionTests = [], writes = [];
 let freshGate = null;
 const c = {
     extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
@@ -103,8 +103,13 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     } });
     globalThis.__summaryService = {
         getSupportedProfiles: () => [{ id: 'p1', name: 'Synthetic profile', api: 'openai', mode: 'cc' }],
-        sendRequest: async (profileId, messages) => {
+        sendRequest: async (profileId, messages, maxTokens, options) => {
             assert.equal(profileId, 'p1');
+            if (messages.length === 1 && messages[0].content === 'Synthetic connectivity check. No real NPC.') {
+                connectionTests.push({ maxTokens, options });
+                return { choices: [{ finish_reason: 'stop', message: { content: 'Synthetic connection ok' } }],
+                    usage: { prompt_tokens: 4, completion_tokens: 2 } };
+            }
             requests.push(messages);
             if (requests.length === 1) {
                 const { state } = JSON.parse(messages[1].content);
@@ -132,6 +137,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     await import('../index.js');
     await eventSource.emit('APP_READY');
     await until(() => find('Summary connection · Configured'));
+    find('Test summary connection').onclick();
+    await until(() => connectionTests.length === 1);
+    assert.equal(connectionTests[0].maxTokens, 100);
+    assert.equal(connectionTests[0].options.extractData, false);
+    assert.deepEqual(warnings, []);
     const run = find('Scan now').onclick();
     await until(() => find('Create summary'));
     const create = find('Create summary');

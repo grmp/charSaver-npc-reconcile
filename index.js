@@ -2,7 +2,7 @@ import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
-import { requestProfile, supportedProfiles } from './profile-connection.js';
+import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, summaryEvidence, summaryRequestLimit } from './summary.js';
 import { activationTemplate, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
@@ -168,7 +168,8 @@ function start() {
         try {
             const service = await getProfileService();
             const result = await requestProfile({ service, profileId: settings.summaryProfile,
-                maxTokens: Math.min(64, settings.summaryTokens), timeout: settings.summaryTimeout },
+                maxTokens: summaryTestTokens(settings.summaryTokens), timeout: settings.summaryTimeout,
+                extractData: false },
             [{ role: 'user', content: 'Synthetic connectivity check. No real NPC.' }]);
             notify('Connected' + usage(result));
         } catch (error) { fail(error); }

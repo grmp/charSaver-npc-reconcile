@@ -2,15 +2,17 @@
 
 ## Components
 
-- `analysis.js` resolves scope, parses active entries and maps each property to its latest surviving witness.
-- `decision.js` reverses a copy of the validated newest-first blocks for the oldest-first assessment timeline. The state now uses `candidateUid` and `timeline` in place of separate candidate, proposed removal and retained payloads.
-- `workflow.js` owns scheduling, combined assessment, sequencing, recovery eligibility and chat locking.
+- `parser.js` provides the lossless offset-preserving parser, ordered raw segments and structured issues; strict mode remains separate for summary output validation.
+- `analysis.js` resolves scope, builds the evidence graph and maps complete-block properties to latest surviving witnesses with dependency-scoped protections.
+- `decision.js` builds versioned assessment packets with raw timelines, issue metadata and completeness flags, then reverses validated newest-first blocks for the oldest-first timeline.
+- `workflow.js` owns scheduling, combined assessment, evidence-hash cache marks, complete-selection preflight, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
 - `summary.js` classifies summary evidence, validates standard `npc_update` content and coverage, and runs generation plus independent validation.
 - `profile-connection.js` adapts the selected SillyTavern Connection Profile without reading credentials or switching the global profile.
 - `summary-workflow.js` owns activation templates, verified copy-on-write batches, failure-safe recovery and unresolved-batch write protection.
-- `test/summary.test.mjs` and `test/summary-ui.test.mjs` cover the new core and full mocked UI lifecycle with synthetic data.
+- `test/summary.test.mjs` and `test/summary-ui.test.mjs` cover the summary core and full mocked UI lifecycle with synthetic data.
+- `test/evidence.test.mjs` covers lossless reconstruction, scoped dependencies, strict summary boundaries, cache invalidation and preflight-without-I/O cases with synthetic data.
 
 ## Reference checks
 

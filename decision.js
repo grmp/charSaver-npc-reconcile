@@ -1,3 +1,5 @@
+export const EVIDENCE_VERSION = 2;
+
 const criteria = {
     fullySuperseded: 'Yes if later retained values cover the current relationship state and no still-relevant meaning is lost. No if an enduring fact, cause or qualification would disappear. Exact wording and obsolete values need not survive.',
     uniqueInformation: 'Yes if the candidate is needed to preserve a durable fact beyond the replaced state, such as a secret or established boundary. No if only a past rating, nuance or phrasing is unique or the fact survives elsewhere.',
@@ -12,7 +14,7 @@ const timelineInstructions = [
     'A later update replaces only the same property for the same counterpart. Carry all other facts forward.',
     'Judge all candidate blocks with candidateUid together, even when other updates occur between them.',
     'Compare the full history with the profile plus only retain blocks in the same order. Assume all candidate and proposed_removal blocks are absent together in that second history.',
-    'Local analysis verified later replacements for every candidate property. A dated state such as trust=low becoming trust=growing is not by itself a loss. Check for lasting meaning and turning points in the surrounding events. Attribute risk to this candidate, not unrelated removals.',
+    'Local analysis verified later replacements for every parsed candidate property. Raw timeline text is authoritative; issue metadata and unparsed segments must not be treated as absent. If evidence is incomplete or uncertain, judge risk conservatively. A dated state such as trust=low becoming trust=growing is not by itself a loss. Check for lasting meaning and turning points in the surrounding events. Attribute risk to this candidate, not unrelated removals.',
     'Judge this question independently. Use intermediate probability for uncertainty.',
 ].join(' ');
 export const questions = Object.fromEntries(Object.entries(criteria).map(([name, rule]) => [name, {
@@ -35,23 +37,36 @@ export function scoreProblem(scores) {
 }
 
 export function evidence(group, row, removals) {
-    if (group.profiles.length !== 1 || group.problem) return null;
+    const groupProblem = group.assessmentProblem ?? group.problem;
+    if (group.profiles.length !== 1 || groupProblem || row.assessmentProblem
+        || row.evidenceComplete === false) return null;
     const candidateUid = row.entry.uid;
     const proposed = new Set(removals);
     if (!proposed.has(candidateUid)) return null;
+    if ((row.replacements || []).some(replacement => proposed.has(replacement.to.uid))) return null;
     // Analysis traverses newest first. Reverse a copy so interleaved blocks keep their own story times.
     const timeline = [
-        ...group.blocks.slice().reverse().map(({ uid, timestamp, content }) => ({
-            uid, timestamp, content,
-            status: uid === candidateUid ? 'candidate' : proposed.has(uid) ? 'proposed_removal' : 'retain',
+        ...group.blocks.slice().reverse().map(block => ({
+            uid: block.uid, timestamp: block.timestamp, content: block.content,
+            blockId: block.blockId ?? null, parseComplete: block.complete !== false,
+            status: block.uid === candidateUid ? 'candidate' : proposed.has(block.uid) ? 'proposed_removal' : 'retain',
         })),
-        ...(group.summaries || []).flatMap(summary => summary.blocks.map(({ timestamp, content }) => ({
-            uid: summary.entry.uid, timestamp, content, status: 'retain', summary: true,
+        ...(group.summaries || []).flatMap(summary => summary.blocks.map(block => ({
+            uid: summary.entry.uid, timestamp: block.timestamp, content: block.content,
+            blockId: block.blockId ?? null, parseComplete: block.complete !== false,
+            status: 'retain', summary: true,
         }))),
     ].sort((a, b) => Date.parse(a.timestamp + 'Z') - Date.parse(b.timestamp + 'Z'));
     return {
         npc: group.name, profile: group.profiles[0].content, candidateUid, timeline,
         survivingProperties: group.current, replacements: row.replacements,
+        removals: [...proposed].sort((a, b) => a - b), evidenceVersion: EVIDENCE_VERSION,
+        parseComplete: group.parseComplete !== false && row.parseComplete !== false,
+        currentComplete: group.currentComplete !== false,
+        issues: (group.issues || []).map(issue => ({
+            code: issue.code, message: issue.message, scope: issue.scope,
+            uid: issue.uid ?? null, blockId: issue.blockId ?? null,
+        })),
     };
 }
 export function connection({ endpoint, key, model, timeout }) {

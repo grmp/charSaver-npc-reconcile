@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add a lossless offset-preserving parser with raw segments, structured issues and tolerant regular-read variants while keeping summary validation strict.
+- Scope evidence protection through entry and replacement dependencies, excluding issue-bearing blocks from structural witnesses.
+- Version assessment packets and caches, and preflight the complete selection and every UID fingerprint before the first write.
+
 ## 1.5.0
 
 - Add manual NPC summary compaction using standard `npc_update` blocks and exact `Update Name Summary` comments.

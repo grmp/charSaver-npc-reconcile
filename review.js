@@ -38,8 +38,22 @@ const scoreNames = {
     unresolvedConsequences: 'Unresolved consequences', continuityRisk: 'Continuity risk',
 };
 
+const protectionText = protection => {
+    const base = reasons[protection.message] || protection.message;
+    if (protection.kind !== 'evidence') return base;
+    const source = protection.sourceUid == null ? '' : ` · UID ${protection.sourceUid}`;
+    const block = protection.sourceBlock ? ` · Block ${protection.sourceBlock}` : '';
+    const scope = protection.scope === 'dependency' ? ' · dependent evidence'
+        : protection.scope === 'book' ? ' · book scope'
+        : protection.scope === 'group' ? ' · NPC scope'
+        : protection.scope === 'entry' ? ' · entry scope' : '';
+    return `Unresolved evidence · ${base}${source}${block}${scope}`;
+};
+
 export function protectionReasons(group, row) {
-    const lines = (row.reasons || [row.reason]).filter(Boolean).map(reason => reasons[reason] || reason);
+    const lines = row.protections?.length ? row.protections.map(protectionText)
+        : (row.reasons?.length ? row.reasons : [row.reason]).filter(Boolean)
+            .map(reason => reasons[reason] || reason);
     if (row.name && group.profiles.length !== 1) lines.push('Missing or ambiguous profile');
     const d = row.decision;
     if (!d) return lines;
@@ -61,7 +75,7 @@ export function protectionReasons(group, row) {
 }
 
 export function classify(group, row) {
-    if (row.reason || group.profiles.length !== 1) return 'protected';
+    if (row.reason || row.evidenceComplete === false || group.profiles.length !== 1) return 'protected';
     if (!row.decision) return 'pending';
     return eligible(row) ? 'ready' : 'protected';
 }

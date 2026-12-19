@@ -41,11 +41,13 @@ export function summaryEvidence(group, maxChars = DEFAULT_SUMMARY_INPUT_LIMIT) {
 export function validateSummaryContent(content, output) {
     if (typeof content !== 'string') throw Error('Summary content is missing');
     const text = content.trim();
-    const { blocks, remainder } = parseUpdateBlocks(text);
+    const { blocks, remainder } = parseUpdateBlocks(text, { strict: true });
+    const issues = blocks.length === 1 ? [...new Set(blocks[0].issues.map(issue => issue.message))] : [];
     if (!text.startsWith('<npc_update ') || !text.endsWith('</npc_update>')
-        || blocks.length !== 1 || remainder.trim() || blocks[0].error
+        || blocks.length !== 1 || remainder.trim() || blocks[0].issues.length
         || blocks[0].name !== output?.name || blocks[0].timestamp !== output?.timestamp)
-        throw Error('Summary content has an invalid npc_update format or identity');
+        throw Error('Summary content has an invalid npc_update format or identity'
+            + (issues.length ? ': ' + issues.join(' · ') : ''));
     return text;
 }
 
@@ -87,6 +89,7 @@ const generationInstructions = [
     'Remove only states or wording explicitly superseded by newer evidence. Do not retain obsolete ratings merely as history, and do not add unsupported facts.',
     'Return strict JSON only, without markdown fences, with exactly these keys: content, coverage, warnings.',
     'content is one complete standard <npc_update> block using the exact output name and timestamp supplied in the input. Preserve the established section syntax.',
+    'Inside content, every nonblank line must be "- Section= text", "- Relationships=", or an indented "- Counterpart= property=value" row. Never emit headings, standalone prose, or copied profile lines; convert free-text profile evidence into the appropriate section instead. Do not add a preamble before the first section or text after the last section.',
     'coverage contains one entry for every supplied coverage ID and no others. Each entry has id, disposition (preserved or superseded), and reason. Disposition describes the fate of that input entry, not permission to drop its still-valid meaning. Every superseded disposition needs a nonempty evidence-based reason.',
     'warnings is an array of uncertainty strings. Use an empty array only when the merge is complete and unambiguous; any uncertainty must be reported.',
 ].join(' ');
@@ -96,6 +99,7 @@ const validationInstructions = [
     'Check every section for omitted still-valid facts, lost qualifications, unsupported additions, contradictions, unresolved commitments and incorrectly removed history.',
     'A newer value may replace only the same property or an explicitly contradicted fact. Exact obsolete wording need not survive, but durable meaning must survive.',
     'Check that content is one standard <npc_update> with the requested identity and that coverage accounts for every input ID.',
+    'Reject headings, standalone prose, copied profile lines, preambles, and any line outside the established section and relationship forms.',
     'Return strict JSON only with exactly these keys: valid (boolean) and issues (array of strings). Set valid to true only when issues is empty and the summary is complete and unambiguous. Report any uncertainty as an issue and set valid to false.',
 ].join(' ');
 
