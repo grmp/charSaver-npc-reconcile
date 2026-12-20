@@ -887,7 +887,7 @@ test('explicit length stop blocks even parseable output and keeps the draft for 
 
 test('uncertainty remains blocking and the independent validator sees all review questions', async () => {
     const state = summaryEvidence(group(fixture())).state;
-    const questions = ['update:1: Synthetic disagreement', 'update:2: Missing explanation'];
+    const questions = ['Synthetic disagreement', 'Missing explanation'];
     let retry;
     await assert.rejects(generateSummary(state, {}, null, async () => ({
         text: JSON.stringify({ ...proposal(state), warnings: questions }),
@@ -908,7 +908,7 @@ test('uncertainty remains blocking and the independent validator sees all review
         return { text: JSON.stringify(tasks.length === 1 ? proposal(state)
             : { valid: false, issues: ['Still ambiguous'] }) };
     }), error => error.code === 'SUMMARY_VALIDATION_FAILED'
-        && error.retry.reviewQuestions.questions.length === 2);
+        && error.retry.reviewQuestions.questions.join() === 'Still ambiguous');
     assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
 });
 
@@ -950,4 +950,61 @@ test('one UID with two conflicting values cannot resolve its own tie', () => {
     const g = group(data);
     const choice = { tieId: g.tieGroups[0].id, counterpart: 'Marcus', property: 'trust', uid: 1 };
     assert.match(summaryEvidence(g, undefined, [], [choice]).reason, /winning update/);
+});
+
+test('open outcomes need individual evidence in the approved validation request', async () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('low') + '\n- Goals= Enter the regatta');
+    data.entries[2].content = block(stamp(2), relationships('high') + '\n- Background= Requested a berth');
+    const state = summaryEvidence(group(data)).state;
+    const draft = { ...proposal(state),
+        content: block(stamp(2), relationships('high') + '\n- Goals= Enter the regatta\n- Background= Requested a berth'),
+        warnings: ['update:1: Race outcome unknown', 'update:2: Berth availability unknown'] };
+    draft.coverage[0].disposition = 'preserved';
+    const checks = ['Enter the regatta', 'Requested a berth'].map((quote, index) => ({ index, kind: 'open_story', quote }));
+    const run = async answer => {
+        let calls = 0;
+        try {
+            return await generateSummary(state, {}, null, async (_, messages) => {
+                calls++;
+                if (calls === 1) return JSON.stringify(draft);
+                const input = JSON.parse(messages[1].content);
+                assert.equal(input.task, 'validate_summary');
+                assert.deepEqual(input.proposal, draft);
+                assert.match(messages[0].content, /Missing closure alone/);
+                return JSON.stringify(answer);
+            });
+        } finally { assert.equal(calls, 2); }
+    };
+    const accepted = await run({ valid: true, issues: [], openThreads: checks });
+    assert.equal(accepted.content, draft.content);
+    assert.deepEqual(accepted.warnings, []);
+    assert.deepEqual(accepted.openThreads.map(item => item.question), draft.warnings);
+    for (const openThreads of [undefined, [], [checks[0]], [checks[0], checks[0]],
+        [checks[0], { ...checks[1], quote: 'Invented passage' }],
+        [checks[0], { ...checks[1], kind: 'conflict' }]]) {
+        await assert.rejects(run({ valid: true, issues: [], openThreads }),
+            error => error.retry.action === 'validate' && error.message.includes('every open story question'));
+    }
+    await assert.rejects(run({ valid: false, issues: ['Unsupported outcome'], openThreads: [] }),
+        error => error.retry.action === 'clarify' && error.retry.issues[0] === 'Unsupported outcome');
+});
+
+test('open story review cannot override an unresolved tie, missing coverage or invalid source', async () => {
+    const data = fixture();
+    data.entries[2].content = block(stamp(1), relationships('high'));
+    const tied = summaryEvidence(group(data)).state;
+    const regular = summaryEvidence(group(fixture())).state;
+    for (const [state, draft] of [
+        [tied, { ...proposal(tied), warnings: ['update:1: unresolved'] }],
+        [regular, { ...proposal(regular), warnings: ['update:999: unknown'] }],
+        [regular, { ...proposal(regular), warnings: ['update:1: open'], coverage: [] }],
+    ]) {
+        let calls = 0;
+        await assert.rejects(generateSummary(state, {}, null, async () => {
+            calls++;
+            return JSON.stringify(draft);
+        }));
+        assert.equal(calls, 1);
+    }
 });

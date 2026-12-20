@@ -518,7 +518,8 @@ export function renderSummaryRetry({ main, footer, label, group, state, retry, m
     const findings = el(main, 'ul', '', 'nr-findings');
     for (const issue of retry.issues) el(findings, 'li', issue);
     const winners = [...(state.winners || [])];
-    if (revise) showConflicts(main, state, winners, true);
+    const conflicts = (state.tieGroups || []).reduce((total, tie) => total + tie.conflicts.length, 0);
+    if (revise) showConflicts(main, state, winners, winners.length < conflicts);
     if (clarify) {
         reviewSources(main, state, retry);
         if (!retry.stillUnclear) el(main, 'p', 'If the sources cannot settle a conflict, skip this NPC. All entries stay active. Scan again when a later update clarifies it.', 'nr-help');
@@ -553,6 +554,15 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
     footer.replaceChildren();
     el(main, 'h3', group.name + ' · Validated summary');
     if (state.winners?.length) el(main, 'div', 'Winning updates\n' + winnerText(state), 'nr-persistent-notice');
+    if (result.openThreads?.length) {
+        const panel = el(main, 'details');
+        el(panel, 'summary', 'Open story threads preserved (' + result.openThreads.length + ')');
+        el(panel, 'p', 'The model checked these passages. No story decision is needed.', 'nr-help');
+        for (const { question, quote } of result.openThreads) {
+            el(panel, 'div', question, 'nr-help');
+            el(panel, 'blockquote', quote);
+        }
+    }
     const pair = el(main, 'div', '', 'nr-pair nr-summary-diff');
     const previous = el(pair, 'div');
     el(previous, 'small', 'Previous summary');

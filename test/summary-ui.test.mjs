@@ -118,10 +118,12 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             requestOptions.push(options);
             if (generationMode === 'winners') {
                 const { state, task } = JSON.parse(messages[1].content);
-                if (task === 'validate_summary') return { content: '{"valid":true,"issues":[]}' };
+                if (task === 'validate_summary') return { content: JSON.stringify({
+                    valid: true, issues: [], openThreads: [{ index: 0, kind: 'open_story', quote: 'An earlier invitation' }],
+                }) };
                 return { content: JSON.stringify({
-                    content: block(2),
-                    warnings: task === 'generate_summary' ? ['Synthetic question'] : [],
+                    content: block(2).replace('</npc_update>', '- Background= An earlier invitation was sent.\n</npc_update>'),
+                    warnings: task === 'generate_summary' ? ['Synthetic question'] : ['update:2: Outcome of the invitation unknown.'],
                     coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })),
                 }) };
             }
@@ -361,6 +363,7 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     requests.length = 0;
     generationMode = 'winners';
     data.entries[4].disable = true;
+    data.entries[2].content = block(2).replace('</npc_update>', '- Background= Sent an invitation.\n</npc_update>');
     data.entries[1].content = block(2).replace('trust=2', 'trust=1');
     const winnerRun = find('Scan now').onclick();
     await until(() => find('NPC summaries'));
@@ -380,6 +383,9 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     find('Recheck and revise').onclick();
     await until(() => find('Apply summary'));
     assert.deepEqual(requests.map(messages => JSON.parse(messages[1].content).state.winners[0].uid), [1, 2, 2]);
+    assert.deepEqual(JSON.parse(requests[2][1].content).reviewQuestions.questions, ['update:2: Outcome of the invitation unknown.']);
+    assert.ok(find('Open story threads preserved (1)'));
+    assert.ok(find('An earlier invitation'));
     assert.ok(confirmations.some(text => text.includes('Winning updates') && text.includes('Update 2 (2)')));
     assert.ok(modal().tree.some(node => node.textContent.includes('Winning updates') && node.textContent.includes('Update 2 (2)')));
     assert.equal(writes.length, uncertainWrites);

@@ -66,6 +66,8 @@ Evidence contains only the active summary when present and every active regular 
 
 The first request returns strict JSON containing the proposed standard `npc_update`, per-input coverage and warnings. Local checks verify identity, format, timestamps and complete coverage. A separate request to the same summary profile checks for omissions, unsupported additions, contradictions and incorrect supersession. This is a model judgment. Review the diff and source list before applying.
 
+Open story outcomes do not require a resolution. The summary can record earlier concerns as history without claiming they persist or have ended. If a locally valid draft has warnings that all cite known sources and every detected value conflict has a winner, the already approved validation request checks each warning. The validator must explicitly classify every warning as an open story outcome and quote a matching passage from the draft. **Open story threads preserved** shows those passages. No additional request is triggered. A missing check, a substantive defect or an unresolved data conflict blocks Apply.
+
 ### When a summary is blocked
 
 **Check the sources** lists the model's questions separately. An unresolved story disagreement can remain open in the summary. Conflicting values for the same property at the same time require explicit evidence or a manual choice.
@@ -78,7 +80,7 @@ The first request returns strict JSON containing the proposed standard `npc_upda
 
 - **Retry validation** sends the locally checked draft and its original evidence for one paid check. Use this when the validation response was unreadable or the check failed to complete.
 - **Revise and validate** sends the draft, original evidence and findings for revision, followed by a fresh independent check (up to two paid requests). This applies to malformed draft JSON, incomplete coverage or possible information loss. An invalid initial `npc_update` can also trigger a separate confirmation for one format repair and validation.
-- **Inspect draft** shows the current attempt. It stays in memory only. Discarding it or closing the dialog loses it. No retry is automatic. A failed check cannot be overridden. Warnings block Apply.
+- **Inspect draft** shows the current attempt. It stays in memory only. Discarding it or closing the dialog loses it. No retry is automatic. A failed check cannot be overridden. Unverified warnings block Apply.
 - If the output appears cut off, check the per-attempt token limit. The summary and the coverage list must fit together. A long reply can also time out or end prematurely without a reported stop reason. The extension warns before generation if an estimate for the coverage list alone exceeds half the configured limit. Increasing the limit can increase costs and cannot exceed the model's capacity. A connection failure before a draft is received may require starting over.
 
 
