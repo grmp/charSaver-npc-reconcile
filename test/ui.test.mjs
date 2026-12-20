@@ -108,6 +108,21 @@ test('full modal lifecycle, importer wait, assessment approval, apply, undo, cha
         assert.ok(!input.disabled && !modal());
         assert.equal(writes.length,2);
     }
+    const settings = c.extensionSettings.npcReconcile, persisted = settings.assessedCache;
+    assert.ok(persisted);
+    const password = body.tree.find(element=>element.type==='password');
+    password.value = 'next-dummy';
+    password.oninput();
+    assert.equal(settings.assessedCache,persisted);
+    const model = body.tree.find(element=>element.type==='text');
+    model.value = 'other-model';
+    model.onchange();
+    assert.equal(settings.assessedCache,null);
+    settings.assessedCache = persisted;
+    const endpoint = body.tree.find(element=>element.type==='url');
+    endpoint.value = 'https://other.invalid/api';
+    endpoint.onchange();
+    assert.equal(settings.assessedCache,null);
 });
 
 import { renderReview } from '../review.js';
@@ -141,6 +156,15 @@ test('missing connection explains setup, pending and protected rows have no chec
     assert.ok(ui.main.tree.some(e=>e.textContent.includes('Inside the protected recent window')));
     assert.equal(ui.action('Deactivate selected').hidden,true);
 });
+test('pending rows disclose assessment state and incomplete evidence',()=>{
+    const ui = reviewFixture(false);
+    ui.render();
+    assert.ok(ui.main.tree.some(element=>element.textContent.includes('Assessment pending')));
+    ui.scan.groups[0].parseComplete = false;
+    ui.render();
+    assert.ok(ui.main.tree.some(element=>element.textContent.includes('Assessment pending · incomplete evidence')));
+});
+
 test('filters preserve explicit selection, distinguish subset checks and explain historical risk',()=>{
     const ui = reviewFixture();
     const [a,b] = ui.scan.groups[0].candidates;
@@ -187,6 +211,36 @@ test('collapsed rows list every failed assessment threshold and concurrent local
     assert.equal(failed.filter(l=>l.includes('Missing or invalid')).length,4);
 });
 
+test('repeated dependency sources are aggregated with full details inside the expanded row',()=>{
+    const ui = reviewFixture(), row = ui.scan.groups[0].rows[0];
+    row.reason = 'Synthetic protection';
+    row.evidenceComplete = false;
+    row.decision = null;
+    row.protections = [
+        ...[274,273,270].map(uid=>({kind:'evidence',message:'Ambiguous property boundary',scope:'dependency',
+            sourceUid:uid,sourceBlock:`${uid}:0`,blocksAssessment:true,category:'content-boundary',
+            carryable:true,summaryDisposition:'carry-raw'})),
+        {kind:'evidence',message:'Ambiguous property boundary',scope:'entry',sourceUid:30,sourceBlock:'30:0',
+            blocksAssessment:true,category:'content-boundary',carryable:true,summaryDisposition:'carry-raw'},
+    ];
+    ui.render();
+    const summary = ui.main.tree.find(element=>element.tag==='summary' && element.tree.some(child=>
+        child.tag==='b' && child.textContent.startsWith('UID ' + row.entry.uid)));
+    const lines = summary.tree.filter(element=>element.className==='nr-reason').map(element=>element.textContent);
+    assert.equal(lines.length,2);
+    assert.match(lines[0],/^• 3 × Unresolved evidence · Ambiguous property boundary · dependent evidence$/);
+    assert.match(lines[1],/UID 30.*entry scope/);
+    const details = summary.parent.tree;
+    const fullLines = details.filter(element=>element.className==='nr-reason nr-protection-detail')
+        .map(element=>element.textContent);
+    assert.equal(fullLines.length,4);
+    assert.ok(fullLines.some(line=>line.includes('UID 274')));
+    assert.ok(fullLines.some(line=>line.includes('UID 30')));
+    assert.ok(details.some(element=>element.textContent==='Protection sources · full list'));
+    assert.equal(row.protections.length,4);
+    assert.equal(row.evidenceComplete,false);
+});
+
 test('unresolved entries name their UIDs and explain the book-wide protection',()=>{
     const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
     const broken = structuredClone(data);
@@ -199,6 +253,26 @@ test('unresolved entries name their UIDs and explain the book-wide protection',(
     assert.ok(notice);
     assert.match(notice.textContent, /protect every NPC in this book/);
     assert.ok(main.tree.some(e => e.textContent.includes('Unresolved entries elsewhere in this book protect every NPC')));
+});
+
+test('identified invalid entries show NPC scope without a book-wide notice',()=>{
+    const scoped = structuredClone(data);
+    scoped.entries[9] = entry(9,'<npc_update name="Lena" timestamp="2025-01-01T10:09">\n'
+        + '- Relationships=\n  - M= trust=9\n</npc_update>');
+    scoped.entries[9].uid = 99;
+    for (let uid = 10; uid <= 12; uid++) scoped.entries[uid] = entry(uid,
+        '<npc_update name="Other" timestamp="2025-01-01T10:' + String(uid).padStart(2,'0') + '">\n'
+        + '- Relationships=\n  - M= trust=' + uid + '\n</npc_update>');
+    const scan = analyze(scoped,1);
+    assert.equal(scan.invalid.length,1);
+    assert.equal(scan.invalid[0].identityName,'Lena');
+    assert.equal(scan.groups.find(group=>group.name==='Other').problem,'');
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    renderReview({scan,main,footer,label,selected:new Set(),writable:true,configured:true,usage:()=>'',choose(){}});
+    assert.ok(main.tree.some(element=>element.textContent.includes('UID 99')
+        && element.textContent.includes('protect only their identified NPC groups')));
+    assert.ok(!main.tree.some(element=>element.textContent.includes('protect every NPC in this book')));
+    assert.ok(main.tree.some(element=>element.textContent==='Lena · unresolved entries'));
 });
 
 test('automatic assessment checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{
@@ -225,4 +299,75 @@ test('automatic assessment checks shrink affected sets, keep stable NPC sets and
     assert.equal(needsAssessment([a]),false);
     assert.equal(needsAssessment([c]),false);
     assert.equal(selectionSets(groups,ui.selected).length,0);
+});
+
+test('summary actions stay disabled for book-wide identity and activation validation errors',()=>{
+    const renderSummary = scan => {
+        const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+        globalThis.document = ui;
+        renderReview({scan,main,footer,label,selected:new Set(),writable:false,configured:false,
+            usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+        return main;
+    };
+    const invalid = structuredClone(data);
+    invalid.entries[1].content = invalid.entries[1].content.replace('  - M= trust=1',
+        '  - M= trust=1\n  - broken row');
+    invalid.entries[9] = entry(9,'<npc_update name="Other" timestamp="2025-01-01T10:09">\n'
+        + '- Relationships=\n  - M= trust=high\n</npc_update>\noutside');
+    const identity = renderSummary(analyze(invalid,1));
+    assert.ok(identity.tree.some(element=>element.textContent==='Unresolved update identity in this book'));
+    assert.equal(identity.tree.find(element=>element.textContent==='Create summary').disabled,true);
+    const raw = identity.tree.find(element=>element.textContent==='Overwrite with selected raw blocks');
+    const box = identity.tree.find(element=>element.rawTarget?.blockId==='1:0');
+    assert.ok(raw && box);
+    box.checked = true;
+    box.onchange();
+    assert.equal(raw.disabled,true);
+    const unsupported = structuredClone(data);
+    unsupported.entries[1].order = {};
+    const activation = renderSummary(analyze(unsupported,1));
+    assert.ok(activation.tree.some(element=>element.textContent==='Unsupported activation value'));
+    assert.equal(activation.tree.find(element=>element.textContent==='Create summary').disabled,true);
+});
+
+test('key union and latest role leave the normal summary action enabled',()=>{
+    const automatic = structuredClone(data);
+    automatic.entries[1].key = ['Alpha'];
+    automatic.entries[1].role = 1;
+    automatic.entries[2].key = ['Beta'];
+    automatic.entries[2].role = 2;
+    automatic.entries[3].key = ['Alpha', 'Beta'];
+    automatic.entries[3].role = 2;
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    globalThis.document = ui;
+    renderReview({scan:analyze(automatic,1),main,footer,label,selected:new Set(),writable:false,
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+    assert.equal(main.tree.find(element=>element.textContent==='Create summary').disabled,false);
+    assert.ok(main.tree.some(element=>element.textContent.includes('Keys merged · Role from newest update')));
+    assert.ok(main.tree.some(element=>element.textContent.startsWith(
+        'Activation differences · automatic key union/latest role · optional override:')));
+});
+
+test('previous summary role label matches the automatic policy',()=>{
+    const previous = structuredClone(data);
+    previous.entries[1].key = ['Alpha'];
+    previous.entries[1].role = 1;
+    previous.entries[2].key = ['Beta'];
+    previous.entries[2].role = 2;
+    previous.entries[3].key = ['Alpha', 'Beta'];
+    previous.entries[3].role = 2;
+    previous.entries[4] = entry(4,'<npc_update name="Lena" timestamp="2025-01-01T10:00">\n'
+        + '- Relationships=\n  - M= trust=high\n</npc_update>');
+    previous.entries[4].comment = 'Update Lena Summary';
+    previous.entries[4].key = ['Alpha'];
+    previous.entries[4].role = 0;
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    globalThis.document = ui;
+    renderReview({scan:analyze(previous,1),main,footer,label,selected:new Set(),writable:false,
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+    assert.equal(main.tree.find(element=>element.textContent==='Update summary').disabled,false);
+    assert.ok(main.tree.some(element=>element.textContent.includes('Role from previous summary')));
+    assert.ok(main.tree.some(element=>element.textContent.startsWith(
+        'Activation differences · automatic key union/previous-summary role · optional override:')));
+    assert.ok(!main.tree.some(element=>element.textContent.includes('automatic key union/latest role')));
 });

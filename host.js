@@ -37,32 +37,72 @@ export function observe(c, gate, changed, invalidate) {
     return coordinated;
 }
 
-export function hostIO({ context, scope, guard, persist, progress, read = fresh, expect = () => {}, verifyTimeout = 12 }) {
+export function hostIO({ context, scope, guard, persist, progress, read = fresh, expect = () => {},
+    wait = delay, created = () => {}, verifyTimeout = 12 }) {
     const book = scope.book;
-    const command = () => context().SlashCommandParser?.commands?.setentryfield;
-    const check = async expected => {
+    const command = name => context().SlashCommandParser?.commands?.[name];
+    const check = async (expected, name = 'setentryfield') => {
         guard();
         ensure(canonical(await read(context(), book)) === canonical(expected));
         const cached = await context().loadWorldInfo(book);
         ensure(canonical(cached) === canonical(expected), 'World Info cache differs from disk. Reload before continuing.');
-        ensure(typeof command()?.callback === 'function', 'Review only. Single-field command unavailable.');
+        ensure(typeof command(name)?.callback === 'function', 'Review only. Required field command unavailable.');
         guard();
+    };
+    const set = async (uid, field, value, expected) => {
+        progress(uid);
+        expect(expected);
+        // Invoke the registered command with literal arguments. No slash parsing or macro interpolation.
+        await command('setentryfield').callback({ file: book, uid: String(uid), field }, String(value));
+    };
+    const metadata = data => Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'entries'));
+    const verifyCreate = async (before, uid) => {
+        const deadline = Date.now() + verifyTimeout * 1000;
+        do {
+            await wait(200);
+            const stored = await read(context(), book);
+            const ids = Object.keys(stored.entries || {});
+            const changed = canonical(metadata(stored)) !== canonical(metadata(before))
+                || Object.keys(before.entries).some(id => canonical(stored.entries?.[id]) !== canonical(before.entries[id]))
+                || ids.some(id => !Object.hasOwn(before.entries, id) && id !== String(uid));
+            ensure(!changed, 'World Info changed during summary creation. Inspect before retrying.');
+            if (stored.entries?.[uid] && ids.length === Object.keys(before.entries).length + 1) {
+                const cached = await context().loadWorldInfo(book);
+                if (canonical(cached) === canonical(stored)) {
+                    created(stored);
+                    return { uid, data: stored };
+                }
+            }
+        } while (Date.now() < deadline);
+        throw Error('Summary entry creation could not be verified. Inspect history before retrying.');
     };
     return {
         check, guard, persist,
-        async field(uid, disable, expected) {
-            progress(uid);
-            expect(expected);
-            // Invoke the registered command with literal arguments. No slash parsing or macro interpolation.
-            await command().callback({ file: book, uid: String(uid), field: 'disable' }, String(disable));
+        set,
+        async field(uid, disable, expected) { await set(uid, 'disable', String(disable), expected); },
+        async create(before, allocated) {
+            progress('new');
+            ensure(typeof command('createentry')?.callback === 'function', 'Review only. Create command unavailable.');
+            const snapshot = structuredClone(before);
+            const raw = await command('createentry').callback({ file: book }, '');
+            const uid = Number(raw);
+            ensure(Number.isSafeInteger(uid) && String(uid) === String(raw).trim() && !Object.hasOwn(snapshot.entries, uid),
+                'Summary entry creation failed');
+            await allocated?.(uid);
+            return verifyCreate(snapshot, uid);
         },
         async verify(expected) {
             // The host debounces persistence. Never dispatch the next UID on cache acknowledgement.
             const deadline = Date.now()+verifyTimeout*1000;
             do {
-                await delay(200);
+                await wait(200);
                 const stored = await read(context(), book);
-                if (canonical(stored) === canonical(expected)) return;
+                if (canonical(stored) === canonical(expected)) {
+                    const cached = await context().loadWorldInfo(book);
+                    ensure(canonical(cached) === canonical(expected),
+                        'World Info cache differs from disk. Reload before continuing.');
+                    return;
+                }
             } while (Date.now() < deadline);
             throw Error('Save could not be verified. Inspect history before retrying.');
         },
@@ -90,15 +130,22 @@ export function exportHistory(log, book) {
         batches: log.history.filter(batch => !book || batch.book === book) }, null, 2);
 }
 
-// A later edit invalidates ownership even if the user subsequently reverses that edit.
+// An observed edit permanently revokes ownership unless a newer verified summary batch owns the disable.
 export async function invalidateEdited(log, book, data) {
     let dirty = false;
-    for (const batch of log.history) {
+    for (const [batchIndex, batch] of log.history.entries()) {
         if (batch.book !== book) continue;
         for (const item of batch.items) {
             if (item.status !== 'verified') continue;
-            const entry = data.entries[item.uid];
-            if (entry?.disable === true && await hash(entry) === item.disabled) continue;
+            const entry = data.entries[item.uid], fingerprint = entry ? await hash(entry) : null;
+            if (item.operation === 'create') {
+                if (entry?.disable === false && item.activated && fingerprint === item.activated) continue;
+                const superseded = entry?.disable === true && log.history.slice(batchIndex + 1).some(other =>
+                    other.book === book && other.kind === 'summary' && other.items.some(candidate =>
+                        candidate.uid === item.uid && candidate.operation === 'disable'
+                        && candidate.status === 'verified' && candidate.disabled === fingerprint));
+                if (superseded) { item.status = 'superseded'; dirty = true; continue; }
+            } else if (entry?.disable === true && fingerprint === item.disabled) continue;
             item.status = 'changed externally';
             dirty = true;
         }

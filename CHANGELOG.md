@@ -1,13 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Keep summary review open after Apply with a fresh scan and journal, add staged indeterminate progress and provider post-response reasoning display, and show detailed generation uncertainty and validation errors persistently without relaxing write blocks.
+- Restrict scan, assessment and summary evidence to classified update and summary entries; ignore non-update Cast profiles and comment/tag lookalikes while keeping every opening update envelope visible and fail-closed, remove profile gates and packet fields, version the changed evidence contract, and preserve assessment reuse and candidate notifications across ignored-only edits.
+- Add explicitly confirmed summary-only overrides for activation template conflicts and malformed relationship blocks, with combined selection, sanitized journal metadata and Apply-time revalidation; source content, source activation and all other protections remain unchanged.
+- Scope the closing evidence scan after successful summary Apply to the applied NPC plus book-wide identity and host gates; other exit paths retain the full-book scan.
+- Merge activation keys across active sources and take role from the previous summary or newest update, materialize null key/role defaults before Apply, keep latest-tie role conflicts manual and add NPC/block context to lock messages.
+- Add a separately confirmed format-repair request plus independent validation for invalid model npc_update output, without relaxing strict grammar or sending unapproved additional requests.
+- Replace blanket equal-timestamp blocking with lossless tieGroups raw evidence, presentation-only ordering and targeted assessment protections while keeping invalid timestamps and active-summary boundaries fatal.
+- Add a lossless offset-preserving parser with raw segments, structured issues and tolerant regular-read variants while keeping summary validation strict.
+- Scope evidence protection through entry and replacement dependencies, excluding issue-bearing blocks from structural witnesses.
+- Version assessment packets and caches, and preflight the complete selection and every UID fingerprint before the first write.
+
 ## 1.5.0
 
-- Share one incremental decision store between manual and automatic passes and persist concluded decisions (hashes, UIDs, scores only) in extension settings across reloads.
+- Share one incremental decision store between manual and automatic passes and persist concluded decision metadata (hashes, UIDs, scores and non-content status/usage fields) in extension settings across reloads.
 - Skip paid re-assessment for concluded decisions that judged the exact same removal set; inconclusive results are retried and never persisted. Reassess candidates forces a fresh check.
-- Name the UIDs of unresolved entries that protect a whole book, in the review and the automatic scan status.
+- Name book-wide and NPC-scoped unresolved UIDs separately in the review and the automatic scan status.
 - Make the save-verification window configurable (verifyTimeout, 1-60 seconds, default 12).
 - Export the reconciliation history as JSON and flag interrupted batches for manual inspection.
-- Document threshold calibration with synthetic fixtures. Key changes no longer clear cached decisions; endpoint and model changes still do.
+- Document threshold calibration with synthetic fixtures. API key changes no longer clear cached decisions; endpoint and model changes still do.
+- Add manual NPC summary compaction using standard `npc_update` blocks and exact `Update Name Summary` comments.
+- Add a SillyTavern Connection Profile selector, strict coverage checks and independent second-request validation.
+- Add verified copy-on-write creation, explicit activation, per-UID source deactivation and failure-safe summary recovery with unresolved-batch write protection.
+- Exclude summaries from ordinary reconcile candidates and protect updates inside the summary coverage boundary.
 
 ## 1.4.2
 

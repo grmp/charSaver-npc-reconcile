@@ -1,5 +1,5 @@
-import { analyze, canonical, hash } from './analysis.js';
-import { assess, evidence, scoreProblem, settled } from './decision.js';
+import { ANALYSIS_VERSION, analyze, canonical, hash } from './analysis.js';
+import { EVIDENCE_VERSION, assess, evidence, scoreProblem, settled } from './decision.js';
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const ids = rows => rows.map(r => r.entry.uid).sort((a,b) => a-b);
@@ -13,13 +13,19 @@ export function chatScanDecision(chat, previous, interval) {
     return { count, due: count - previous >= interval, reset: false };
 }
 
-// Automatic scans reuse assessment results while a group's profile and update entries stay unchanged.
+// Automatic scans reuse assessment results while a group's update entries stay unchanged.
 export const assessmentMark = async group => ({
-    mark: await hash([group.profiles, group.rows.map(r => r.entry)]),
+    mark: await hash([ANALYSIS_VERSION, EVIDENCE_VERSION,
+        group.rows.map(r => r.entry), (group.summaries || []).map(r => r.entry),
+        group.rows.map(r => ({ uid: r.entry.uid, replacements: r.replacements, protections: r.protections })),
+        group.issues || [], group.assessmentInputs || [], group.current || []]),
     candidates: group.candidates.map(r => r.entry.uid),
     decisions: Object.fromEntries(group.candidates.filter(r => r.decision)
         .map(r => [r.entry.uid, r.decision])),
 });
+
+const markedConclusion = decision => typeof decision?.evidenceMark === 'string' && decision.evidenceMark.length > 0
+    && Array.isArray(decision.removals) && decision.removals.every(Number.isSafeInteger) && settled(decision.scores);
 
 export async function carryDecisions(previous, scan) {
     let reused = 0;
@@ -30,16 +36,27 @@ export async function carryDecisions(previous, scan) {
         if (!old || old.mark !== mark.mark || canonical(mark.candidates) !== canonical(old.candidates)) continue;
         for (const row of group.candidates) {
             const decision = old.decisions[row.entry.uid];
-            if (decision) { row.decision = decision; row.reused = true; reused++; }
+            if (!markedConclusion(decision)) continue;
+            const state = evidence(group, row, decision.removals);
+            const evidenceMark = state ? await hash(state) : null;
+            if (evidenceMark && decision.evidenceMark === evidenceMark) {
+                row.decision = decision;
+                row.reused = true;
+                reused++;
+            }
         }
     }
     return reused;
 }
 
-// A concluded decision is final for its exact removal set; inconclusive results may be retried.
+// A concluded decision is final for its exact removal set and versioned evidence; inconclusive results may be retried.
 export function reusable(row, removals) {
-    return !!row.decision && settled(row.decision.scores)
-        && canonical(row.decision.removals) === canonical(removals);
+    return markedConclusion(row.decision) && canonical(row.decision.removals) === canonical(removals);
+}
+
+export function needsAutomaticAssessment(group) {
+    const removals = ids(group.candidates);
+    return group.candidates.some(row => !reusable(row, removals));
 }
 
 export function emptyAssessment(book) {
@@ -64,7 +81,7 @@ export function serializeAssessment(store) {
     const groups = [];
     for (const [name, mark] of store.groups)
         groups.push([name, { mark: mark.mark, candidates: mark.candidates,
-            decisions: Object.fromEntries(Object.entries(mark.decisions).filter(([, d]) => settled(d?.scores))) }]);
+            decisions: Object.fromEntries(Object.entries(mark.decisions).filter(([, d]) => markedConclusion(d))) }]);
     return { book: store.book, groups };
 }
 
@@ -86,18 +103,22 @@ export async function evaluate(group, rows, config, signal, check, report, reque
     const removals = ids(rows);
     for (const row of rows) {
         await check();
-        if (!force && reusable(row, removals)) continue;
-        report(row);
-        const decision = await assess(config, evidence(group, row, removals), signal, request);
+        const state = evidence(group, row, removals);
+        const evidenceMark = state ? await hash(state) : null;
         await check();
-        row.decision = { ...decision, removals };
+        if (!force && reusable(row, removals) && row.decision.evidenceMark === evidenceMark) continue;
+        report(row);
+        const decision = await assess(config, state, signal, request);
+        await check();
+        row.decision = { ...decision, removals, evidenceMark };
         row.reused = false;
         if (record) await record(group);
     }
 }
 
 export function eligible(row) {
-    return !row.reason && !!row.decision && !row.decision.reason && !scoreProblem(row.decision.scores);
+    return row.evidenceComplete !== false && !row.reason && !!row.decision
+        && !row.decision.reason && !scoreProblem(row.decision.scores);
 }
 export function needsAssessment(rows) {
     const set = canonical(ids(rows));
@@ -153,17 +174,45 @@ export async function restorable(batch, data, history) {
     return items;
 }
 
+async function preflight(rows, data, recent) {
+    const selectedIds = ids(rows);
+    ensure(rows.length && new Set(selectedIds).size === selectedIds.length, 'Invalid selection.');
+    ensure(rows.every(row => eligible(row) && row.decision?.evidenceMark), 'Assessment evidence missing.');
+    ensure(rows.every(row => (row.replacements || []).every(replacement =>
+        !selectedIds.includes(replacement.to.uid))), 'Replacement witness is also selected.');
+    const groups = analyze(data, recent).groups, seen = new Set();
+    for (const group of groups) {
+        const selected = rows.filter(row => row.name === group.name);
+        if (!selected.length) continue;
+        for (const row of selected) seen.add(row.entry.uid);
+        const removalIds = ids(selected);
+        ensure(!needsAssessment(selected), 'Assess the exact selection first.');
+        for (const row of selected) {
+            const current = group.rows.find(candidate => candidate.entry.uid === row.entry.uid);
+            ensure(current && !current.reason && group.candidates.some(candidate =>
+                candidate.entry.uid === row.entry.uid), 'Assessment evidence missing.');
+            const state = evidence(group, current, removalIds);
+            ensure(state && await hash(state) === row.decision.evidenceMark,
+                'Assessment evidence changed. Assess the exact selection again.');
+            ensure(current.replacements.every(replacement => !removalIds.includes(replacement.to.uid)),
+                'Replacement witness is also selected.');
+        }
+    }
+    ensure(seen.size === rows.length, 'Assessment evidence missing.');
+}
+
 export async function apply({ batch, items, rows, undo = false, data, recent, io }) {
     const expected = structuredClone(data);
+    for (const item of items) {
+        const entry = expected.entries[item.uid];
+        ensure(entry && item.before === false && item.status === (undo ? 'verified' : 'pending'),
+            'Entry status changed before write preflight.');
+        ensure(await hash(entry) === (undo ? item.disabled : item.fingerprint),
+            'Entry changed before write preflight.');
+    }
     if (!undo) {
         ensure(rows.length && canonical(ids(rows)) === canonical(items.map(i => i.uid).sort((a,b)=>a-b)));
-        const groups = analyze(data, recent).groups;
-        ensure(rows.every(r => eligible(r) && groups.some(g => g.name === r.name && g.profiles.length === 1
-            && g.candidates.some(candidate => candidate.entry.uid === r.entry.uid))), 'Assessment or profile missing.');
-        for (const g of groups) {
-            const selected = rows.filter(r => r.name === g.name);
-            ensure(!needsAssessment(selected), 'Assess the exact selection first.');
-        }
+        await preflight(rows, data, recent);
     }
     batch.status = undo ? 'restoring' : 'applying';
     io.persist();

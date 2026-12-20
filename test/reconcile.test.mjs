@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { analyze, resolveBook, canonical } from '../analysis.js';
-import { assess, evidence, questions, connection, settled } from '../decision.js';
+import { EVIDENCE_VERSION, assess, evidence, questions, connection, settled } from '../decision.js';
 import { exportHistory, hostIO, observe } from '../host.js';
-import { apply, assessmentMark, carryDecisions, createBatch, eligible, emptyAssessment, evaluate, Gate, lockChat, needsAssessment, parseAssessment, recordAssessment, restorable, serializeAssessment, chatScanDecision } from '../workflow.js';
+import { apply, assessmentMark, carryDecisions, createBatch, eligible, emptyAssessment, evaluate, Gate, lockChat, needsAssessment, needsAutomaticAssessment, parseAssessment, recordAssessment, restorable, serializeAssessment, chatScanDecision } from '../workflow.js';
 
 const entry = (uid, content, disable = false) => ({ uid, content, disable, key: ['example'], comment: 'Entry ' + uid });
 const block = (n, fields = 'trust=high', name = 'Lena') =>
@@ -59,16 +59,17 @@ test('appended entries are indivisible and naming variants preserve block identi
     assert.deepEqual(candidates(data),[1]);
     assert.deepEqual(group(data,2).candidates,[]);
 });
-test('reject invalid dates, equal times, missing names, conflicting identities, malformed content', () => {
-    for (const bad of [block(2),block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
+test('reject invalid dates, missing names, conflicting identities, malformed content', () => {
+    for (const bad of [block(1).replace('07-12','02-30'),block(1).replace('10:01','24:01'),
         block(1,'trust=x',''),block(1)+'extra',block(1)+block(3,'trust=x','Other'),block(1,'trust=x; trust=y'),
-        block(1).replace('</npc_update>',''),block(1,'trust=x; broken')])
+        block(1).replace('</npc_update>',''),block(1,'trust=x; trust=')])
         assert.equal(analyze(book(bad,block(2)),0).groups.flatMap(g=>g.candidates).length,0);
 });
 test('assess only relevant active data and validate complete, unrounded noul scores', async () => {
     const g = group(book(block(1),block(2),entry(3,block(3,'trust=hidden'),true),block(4,'trust=secret','Other')));
     const state = evidence(g,g.rows[0],[1]);
-    assert.doesNotMatch(JSON.stringify(state), /hidden|secret/);
+    assert.doesNotMatch(JSON.stringify(state), /hidden|secret|Original/);
+    assert.equal(Object.hasOwn(state, 'profile'), false);
     const good = await assess(config,state,null,async (_,opts) => {
         assert.doesNotMatch(opts.body,/dummy-key/);
         assert.equal(opts.redirect,'error');
@@ -114,20 +115,87 @@ test('Assessment receives each active XML block once in story order across inter
             assert.match(q.instructions,/oldest to newest/);
             assert.match(q.instructions,/candidateUid/);
             assert.match(q.instructions,/proposed_removal/);
+            assert.doesNotMatch(q.instructions,/original profile/);
         }
     }
     assert.deepEqual(requests[1].state.timeline.map(b=>b.status),['candidate','proposed_removal','candidate','retain']);
     assert.deepEqual(requests[2].state.timeline.map(b=>b.status),['candidate','retain','candidate','retain']);
     assert.equal(g.blocks[0].content,current);
 });
-test('invalid or tied story times prevent any assessment request', async () => {
-    for (const bad of [block(1).replace('10:01','10:01:00'),block(2).replace('07-12','02-30')]) {
+test('invalid story times prevent any assessment request', async () => {
+    for (const bad of [block(2).replace('07-12','02-30'),block(2).replace('10:02','24:02')]) {
         const g = group(book(block(1),bad,block(3)));
         let calls = 0;
         await evaluate(g,g.candidates,config,null,()=>{},()=>{},async()=>{ calls++; return answer(); });
         assert.equal(calls,0);
         assert.equal(evidence(g,g.rows[0],[1]),null);
     }
+});
+test('compatible tied story times retain raw timeline without arbitrary replacement winners', async () => {
+    const g = group(book(block(1,'trust=low'),block(2,'trust=high'),
+        block(3,'role=partner'),block(3,'background=shared')));
+    assert.equal(g.tieGroups.length,1);
+    assert.equal(g.tieGroups[0].status,'compatible');
+    assert.equal(EVIDENCE_VERSION,4);
+    const candidate = g.rows.find(row=>row.entry.uid===1);
+    assert.deepEqual(candidate.replacements.map(replacement=>replacement.to.uid),[2]);
+    assert.ok(g.candidates.includes(candidate));
+    const requests = [];
+    await evaluate(g,[candidate],config,null,()=>{},()=>{},async(_,opts)=>{
+        requests.push(JSON.parse(opts.body));
+        return answer();
+    });
+    assert.equal(requests.length,1);
+    const { state, questions } = requests[0];
+    assert.deepEqual(state.timeline.map(block=>block.uid),[1,2,3,4]);
+    assert.equal(state.tieGroups.length,1);
+    assert.deepEqual(state.timeline.filter(block=>block.tieId)
+        .map(block=>block.presentationPosition),[0,1]);
+    assert.deepEqual(state.tieGroups[0].conflicts,[]);
+    for (const question of Object.values(questions))
+        assert.match(question.instructions,/strictly greater parsed timestamp/);
+});
+test('strictly newer independent evidence resolves an older tie conflict', () => {
+    const g = group(book(block(1,'trust=low'),block(2,'trust=medium'),block(2,'trust=high'),
+        block(3,'trust=stable'),block(4,'trust=final')));
+    const current = g.current.find(fact=>fact.property==='trust');
+    assert.equal(current.value,'final');
+    assert.equal(current.uid,5);
+    const candidate = g.rows.find(row=>row.entry.uid===4);
+    assert.ok(!candidate.protections.some(protection=>protection.code==='timestamp-value-conflict'));
+    assert.deepEqual(candidate.replacements.map(replacement=>replacement.to.uid),[5]);
+    assert.ok(g.candidates.includes(candidate));
+    const state = evidence(g,candidate,[4]);
+    assert.ok(state);
+    assert.equal(state.survivingProperties.find(fact=>fact.property==='trust').value,'final');
+    assert.equal(state.tieGroups[0].status,'value-conflict');
+    assert.ok(state.timeline.some(block=>block.uid===2 && block.content.includes('trust=medium')));
+    assert.ok(state.timeline.some(block=>block.uid===3 && block.content.includes('trust=high')));
+});
+test('same-entry newer evidence never bypasses whole-entry conflict protection', () => {
+    const combined = block(2,'trust=medium') + '\n' + block(2,'trust=high') + '\n' + block(3,'trust=stable');
+    const g = group(book(combined,block(1,'trust=low')));
+    const current = g.current.find(fact=>fact.property==='trust');
+    assert.equal(current.value,'stable');
+    assert.equal(current.uid,1);
+    assert.equal(g.candidates.length,0);
+    for (const row of g.rows) {
+        assert.ok(row.protections.some(protection=>protection.code==='timestamp-value-conflict'));
+        assert.equal(evidence(g,row,[row.entry.uid]),null);
+    }
+    const own = g.rows.find(row=>row.entry.uid===1);
+    assert.ok(own.protections.some(protection=>protection.code==='current-information'));
+});
+test('tied value conflicts protect assessment without choosing a winner', async () => {
+    const g = group(book(block(1,'trust=low'),block(1,'trust=high')));
+    assert.equal(g.tieGroups[0].status,'value-conflict');
+    assert.ok(g.current.every(fact=>fact.property!=='trust'));
+    assert.ok(g.rows.every(row=>row.protections.some(protection=>protection.code==='timestamp-value-conflict')));
+    assert.ok(g.rows.every(row=>row.replacements.length===0));
+    let calls = 0;
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},async()=>{ calls++; return answer(); });
+    assert.equal(calls,0);
+    for (const row of g.rows) assert.equal(evidence(g,row,[row.entry.uid]),null);
 });
 test('combined removals exclude each other from retained evidence, changed set requires reassessment', async () => {
     const g = group(clean(),2);
@@ -156,6 +224,14 @@ test('changed chat or source while the assessment runs it invalidates the result
     let valid = true;
     await assert.rejects(evaluate(g,g.candidates,config,null,()=>assert.ok(valid),()=>{},async()=>{valid=false;return answer();}));
     assert.ok(g.candidates.every(r=>!eligible(r)));
+});
+test('a change during evidence hashing prevents the assessment request',async()=>{
+    const g = group(clean(),2);
+    let checks = 0, calls = 0;
+    await assert.rejects(evaluate(g,g.candidates.slice(0,1),config,null,()=>{
+        if (++checks === 2) throw Error('changed');
+    },()=>{},async()=>{ calls++; return ok(); }),/changed/);
+    assert.equal(calls,0);
 });
 test('automatic scan uses new chat messages and resets after deletions', () => {
     const messages = count => Array.from({length:count}, (_,i) => ({is_user:i%2===0}));
@@ -254,7 +330,7 @@ test('concurrent changes abort and ambiguous interrupted saves cannot be undone'
     assert.deepEqual((await restorable(p.batch,p.stored,[p.batch])).map(i=>i.uid),[1]);
 });
 test('no full-book save interface in extension',async()=>{
-    for (const path of ['host','index','workflow','analysis','decision'])
+    for (const path of ['host','index','workflow','analysis','decision','parser','profile-connection','summary','summary-workflow'])
         assert.doesNotMatch(await readFile(new URL('../'+path+'.js', import.meta.url),'utf8'),/saveWorldInfo|worldinfo\/edit/);
 });
 test('no dispatch on missing scores, cache mismatch or changed selection',async()=>{
@@ -310,13 +386,82 @@ test('concluded decisions skip paid re-assessment, changed sets and force still 
     await evaluate(f,f.candidates,config,null,()=>{},()=>{},counting,{force:true});
     assert.equal(calls,7);
 });
+test('automatic pending retries inconclusive and wrong removal sets but not concluded protections',async()=>{
+    const g = group(clean(),2);
+    let calls = 0;
+    const counting = async () => { calls++; return ok(); };
+    await evaluate(g,g.candidates.slice(0,1),config,null,()=>{},()=>{},counting);
+    await evaluate(g,g.candidates.slice(1),config,null,()=>{},()=>{},counting);
+    assert.ok(g.candidates.every(row=>row.decision));
+    assert.equal(needsAutomaticAssessment(g),true);
+    await evaluate(g,g.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,4);
+    assert.equal(needsAutomaticAssessment(g),false);
+
+    const flaky = group(clean(),2), store = emptyAssessment('B');
+    await evaluate(flaky,flaky.candidates,config,null,()=>{},()=>{},
+        async()=>({ok:false,status:503}),{record:async group=>recordAssessment(store,'B',group)});
+    assert.equal(needsAutomaticAssessment(flaky),true);
+    assert.deepEqual(Object.keys(parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))))
+        .groups.get(flaky.name).decisions),[]);
+    assert.equal(await carryDecisions(store,analyze(clean(),2)),0);
+
+    const concluded = group(clean(),2);
+    await evaluate(concluded,concluded.candidates,config,null,()=>{},()=>{},
+        async()=>answer({uniqueInformation:{type:'noul',noul:.7}}));
+    assert.ok(concluded.candidates.every(row=>!eligible(row)));
+    assert.equal(needsAutomaticAssessment(concluded),false);
+});
+test('legacy and stale evidence marks cannot skip paid assessment',async()=>{
+    const first = group(clean(),2);
+    let calls = 0;
+    const counting = async () => { calls++; return ok(); };
+    await evaluate(first,first.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,2);
+    const mark = await assessmentMark(first);
+    const legacy = structuredClone(mark.decisions[1]);
+    delete legacy.evidenceMark;
+    const previous = { book:'B', groups:new Map([[first.name,{...mark,
+        decisions:{...mark.decisions,1:legacy}}]]) };
+    const restored = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(previous))));
+    assert.deepEqual(Object.keys(restored.groups.get(first.name).decisions),['2']);
+    const carried = analyze(clean(),2);
+    assert.equal(await carryDecisions(restored,carried),1);
+    assert.equal(carried.groups[0].candidates[0].decision,undefined);
+    await evaluate(carried.groups[0],carried.groups[0].candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,3);
+
+    const stale = group(clean(),2);
+    await evaluate(stale,stale.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,5);
+    stale.candidates[0].decision.evidenceMark = 'stale';
+    await evaluate(stale,stale.candidates,config,null,()=>{},()=>{},counting);
+    assert.equal(calls,6);
+});
+test('carry validates evidence hashes before automatic reuse',async()=>{
+    const data = clean(), first = analyze(data,2);
+    await evaluate(first.groups[0],first.groups[0].candidates,config,null,()=>{},()=>{},ok);
+    const mark = await assessmentMark(first.groups[0]);
+    mark.decisions[1].evidenceMark = 'stale';
+    const store = {book:'B',groups:new Map([[first.groups[0].name,mark]])};
+    const restored = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))));
+    const carried = analyze(structuredClone(data),2);
+    assert.equal(await carryDecisions(restored,carried),1);
+    assert.equal(carried.groups[0].candidates[0].decision,undefined);
+    assert.equal(needsAutomaticAssessment(carried.groups[0]),true);
+    let calls = 0;
+    await evaluate(carried.groups[0],carried.groups[0].candidates,config,null,()=>{},()=>{},
+        async()=>{ calls++; return ok(); });
+    assert.equal(calls,1);
+    assert.equal(needsAutomaticAssessment(carried.groups[0]),false);
+});
 test('incremental recording keeps finished decisions across an aborted pass',async()=>{
     const data = clean();
     const store = emptyAssessment('B');
     const first = analyze(data,2);
     let calls = 0, checks = 0;
     await assert.rejects(evaluate(first.groups[0],first.groups[0].candidates,config,null,
-        () => { if (++checks > 2) throw Error('aborted'); }, () => {},
+        () => { if (++checks > 3) throw Error('aborted'); }, () => {},
         async () => { calls++; return ok(); },
         { record: async group => { await recordAssessment(store,'B',group); } }),/aborted/);
     assert.equal(calls,1);
@@ -335,7 +480,20 @@ test('assessment store survives a settings roundtrip and persists only concluded
     await evaluate(scan.groups[0],scan.groups[0].candidates,config,null,()=>{},()=>{},ok,
         { record: async group => { await recordAssessment(store,'B',group); } });
     const restored = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))));
-    assert.equal(await carryDecisions(restored,analyze(structuredClone(data),2)),2);
+    const restoredScan = analyze(structuredClone(data),2);
+    assert.equal(await carryDecisions(restored,restoredScan),2);
+    const rows = restoredScan.groups[0].candidates, batch = await createBatch({book:'B'},rows);
+    const stored = structuredClone(data), writes = [];
+    const context = () => ({ loadWorldInfo: async () => structuredClone(stored), SlashCommandParser: { commands: {
+        setentryfield: { callback: async (args,value) => {
+            writes.push([args.uid,value]);
+            stored.entries[args.uid].disable = value === 'true';
+        } },
+    } } });
+    const io = hostIO({context,scope:{book:'B'},read:async()=>structuredClone(stored),
+        guard(){},persist(){},progress(){},wait:async()=>{}});
+    await apply({batch,items:batch.items,rows,data,recent:2,io});
+    assert.deepEqual(writes,[['1','true'],['2','true']]);
     const flaky = analyze(data,2);
     await evaluate(flaky.groups[0],flaky.groups[0].candidates,config,null,()=>{},()=>{},
         async()=>({ok:false,status:503}),{ record: async group => { await recordAssessment(store,'B',group); } });
