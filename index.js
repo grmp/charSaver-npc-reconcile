@@ -1,11 +1,11 @@
 import { isGenerating } from '../../../../script.js';
-import { analyze, canonical, hash } from './analysis.js';
+import { analyze, canonical, hash, invalidScopes } from './analysis.js';
 import { connection, assess } from './decision.js';
-import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
+import { exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, summaryEvidence, summaryRequestLimit } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
-import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
+import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
 
 import { button, el, renderReview, renderSummaryProposal } from './review.js';
 
@@ -23,13 +23,21 @@ const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
 function start() {
     const c = context();
     const settings = c.extensionSettings.npcReconcile ??= {};
-    const defaults = { auto: false, paid: false, interval: 10, recent: 2,
+    const defaults = { auto: false, paid: false, interval: 10, recent: 2, verifyTimeout: 12,
         endpoint: 'http://127.0.0.1:8787/v1/systemone', model: 'jev-latest', timeout: 15,
         summaryProfile: '', summaryTokens: 4096, summaryTimeout: 120, summaryInputLimit: 120000 };
     for (const [k,v] of Object.entries(defaults)) settings[k] ??= v;
-    let key = settings.savedKey || '', timer, active, cached, assessed, lastNotice = '', revision = 0;
+    let key = settings.savedKey || '', timer, active, cached, lastNotice = '', revision = 0;
+    let assessed = parseAssessment(settings.assessedCache);
     let profileService, availableProfiles = [];
     const save = () => context().saveSettingsDebounced();
+    const persistAssessment = () => { settings.assessedCache = serializeAssessment(assessed); save(); };
+    const clearAssessment = () => { assessed = null; persistAssessment(); };
+    const recorder = book => async group => {
+        assessed ??= emptyAssessment(book);
+        await recordAssessment(assessed, book, group);
+        persistAssessment();
+    };
     // The interval switched from lorebook blocks to chat messages; reset inherited values once.
     if (settings.scheduling !== 2) {
         settings.scheduling = 2;
@@ -95,15 +103,15 @@ function start() {
             if (type === 'number') input.min = String(min);
         }
         input.onchange = () => {
-            if (type === 'number' && (!Number.isSafeInteger(input.valueAsNumber)
-                || input.valueAsNumber < min || input.valueAsNumber > max)) {
+            if (type === 'number' && (!Number.isSafeInteger(input.valueAsNumber) || input.valueAsNumber < min
+                || input.valueAsNumber > max)) {
                 input.value = settings[name]; return;
             }
             if (name === 'paid' && input.checked && !confirm('Send NPC evidence to the configured provider automatically? This may incur charges.'))
                 input.checked = false;
             if (name === 'endpoint') clearKey();
             settings[name] = type === 'checkbox' ? input.checked : type === 'number' ? input.valueAsNumber : input.value.trim();
-            if (name === 'endpoint' || name === 'model') { assessed = null; lastNotice = ''; }
+            if (name === 'endpoint' || name === 'model') { clearAssessment(); lastNotice = ''; }
             revision++; cached = null;
             updateSetup(); updateSummarySetup(); save(); defer();
         };
@@ -116,15 +124,16 @@ function start() {
     field(manager, 'endpoint', 'Endpoint', 'url');
     field(manager, 'model', 'Model', 'text');
     field(manager, 'timeout', 'Timeout (seconds)', 'number', 1, 600);
+    field(manager, 'verifyTimeout', 'Save verification timeout (seconds)', 'number', 1, 60);
     const password = field(manager, 'password', 'API key', 'password');
     password.placeholder = key ? 'Saved for this account' : 'Session only';
     password.onchange = null;
-    password.oninput = () => { key = password.value; updateSetup(); revision++; cached = null; assessed = null; lastNotice = ''; };
+    password.oninput = () => { key = password.value; updateSetup(); revision++; cached = null; lastNotice = ''; };
     function clearKey() {
         key = password.value = '';
         password.placeholder = 'Session only';
         delete settings.savedKey; updateSetup();
-        revision++; cached = null; assessed = null; lastNotice = ''; save();
+        revision++; cached = null; lastNotice = ''; save();
     }
     const connectionActions = el(manager,'div','','nr-actions');
     button(connectionActions, 'Save key', () => {
@@ -277,30 +286,39 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
+                const fingerprint = await hash(task.data);
                 const scan = analyze(task.data, settings.recent);
                 // Reuse earlier assessment results for NPCs whose entries and candidate set did not change.
                 await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
-                const pending = scan.groups.filter(group => group.candidates.some(row => !row.decision));
+                const pending = scan.groups.filter(needsAutomaticAssessment);
                 if (pending.length && settings.paid && key) {
+                    const record = recorder(scope.book);
                     for (const group of pending) await evaluate(group, group.candidates, config(), task.controller.signal,
-                        () => task.guard(), () => { status.textContent = 'Assessing pending candidates…'; });
+                        () => task.guard(), () => { status.textContent = 'Assessing pending candidates…'; }, undefined, { record });
                     // One full verification per pass; host events abort the task on any book change.
                     await task.check();
+                    pruneAssessment(assessed, scope.book, scan);
+                    persistAssessment();
                 }
+                if (settings.paid && key) cached = { book: scope.book, bookFingerprint: fingerprint, scan, scope };
                 const marks = new Map();
                 for (const group of scan.groups) marks.set(group.name, await assessmentMark(group));
-                const fingerprint = await hash([...marks].map(([name, mark]) => [name, mark.mark, mark.candidates]));
-                if (settings.paid && key) {
-                    assessed = { book: scope.book, groups: marks };
-                    cached = { book: scope.book, bookFingerprint: await hash(task.data), scan, scope };
-                }
+                const noticeFingerprint = await hash([...marks].map(([name, mark]) => [name, mark.mark, mark.candidates]));
                 task.guard();
                 const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
-                if (candidates && fingerprint + ':' + candidates !== lastNotice) {
-                    lastNotice = fingerprint + ':' + candidates;
+                if (candidates && noticeFingerprint + ':' + candidates !== lastNotice) {
+                    lastNotice = noticeFingerprint + ':' + candidates;
                     notify(candidates + ' structural candidates. Open Scan now to review.');
                 }
-                status.textContent = candidates ? candidates + ' pending structural candidates' : '';
+                const invalid = invalidScopes(scan);
+                const invalidNotice = [
+                    invalid.book.length ? 'Unresolved entries (UID ' + invalid.book.map(row => row.entry.uid).join(', ')
+                        + ') protect every NPC in this book' : '',
+                    invalid.group.length ? 'Unresolved entries (UID ' + invalid.group.map(row => row.entry.uid).join(', ')
+                        + ') protect only their identified NPC groups' : '',
+                ].filter(Boolean).join(' · ');
+                status.textContent = invalidNotice ? invalidNotice + '. Open Scan now to review.'
+                    : candidates ? candidates + ' pending structural candidates' : '';
             });
         } catch (error) { if (error.name !== 'AbortError') status.textContent = 'Scan unavailable. Check selection and connection.'; }
         finally { active = null; }
@@ -387,6 +405,8 @@ function start() {
                             task.data = await fresh(context(), scope.book);
                             task.guard();
                             resolutionScan = analyze(task.data, settings.recent);
+                            await carryDecisions(assessed?.book === scope.book ? assessed : null, resolutionScan);
+                            task.guard();
                             const applied = reviewResult?.type === 'summary-applied' ? reviewResult : null;
                             const evidenceProblem = summaryScanProblem(resolutionScan, applied?.name ?? null);
                             if (!latestUnresolved.length && !evidenceProblem) {
@@ -523,6 +543,8 @@ function start() {
                     el(main, 'small', batch.id);
                     for (const item of batch.items) el(main, 'div', 'UID ' + item.uid + ' · '
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
+                    if (batch.status === 'interrupted')
+                        el(main, 'p', 'Interrupted batch. Inspect every UID in World Info before retrying; verified entries can be restored below.');
                     if (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status)))
                         el(main, 'p', 'Unresolved or unconfirmed change. Inspect these UIDs in World Info. Automatic restoration is blocked.');
                     if (unresolved.includes(batch)) button(main, 'Acknowledge manual resolution',
@@ -531,6 +553,14 @@ function start() {
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
                             || !batch.items.some(i => i.status === 'verified');
                 }
+                if (log && batches.length) button(footer, 'Export history', () => {
+                    const url = URL.createObjectURL(new Blob([exportHistory(log, scope.book)], { type: 'application/json' }));
+                    const anchor = document.createElement('a');
+                    anchor.href = url;
+                    anchor.download = 'npc-reconcile-history.json';
+                    anchor.click();
+                    URL.revokeObjectURL(url);
+                });
                 button(footer, 'Review', () => choose('review'));
                 return;
             }
@@ -541,7 +571,7 @@ function start() {
                 summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason });
             notice = '';
         });
-        async function assessGroups(groups) {
+        async function assessGroups(groups, force = false) {
             const count = groups.reduce((n,[g,rows]) => n + rows.length, 0);
             if (!count) { notify('No update evidence requires assessment.'); return false; }
             const profile = config();
@@ -550,10 +580,13 @@ function start() {
             progress.hidden = false;
             progress.max = count;
             let index = 0;
+            const record = recorder(scope.book);
             for (const [g,rows] of groups) await evaluate(g, rows, profile, signal, task.check, row => {
                 label.textContent = 'Assessment check ' + (index+1) + ' of ' + count + ' · ' + row.name + ' · UID ' + row.entry.uid;
                 progress.value = ++index;
-            });
+            }, undefined, { force, record });
+            pruneAssessment(assessed, scope.book, scan);
+            persistAssessment();
             return true;
         }
         async function assessSelection(sets) {
@@ -566,6 +599,7 @@ function start() {
             step(1);
             progress.hidden = false;
             let requests = 0, completed = 0, total = 0, startedInRound = 0;
+            const record = recorder(scope.book);
             const rounds = await settleSelection(scan.groups, selected, (group, rows, round) =>
                 evaluate(group, rows, profile, signal, task.check, row => {
                     if (startedInRound) progress.value = ++completed;
@@ -574,13 +608,15 @@ function start() {
                     label.textContent = 'Automatic assessment check · Round ' + round + ' · '
                         + (completed + 1) + ' of ' + total + ' · ' + requests + ' requests started'
                         + ' · ' + row.name + ' · UID ' + row.entry.uid;
-                }), (round, count) => {
+                }, undefined, { record }), (round, count) => {
                     completed = 0;
                     startedInRound = 0;
                     total = count;
                     progress.max = count;
                     progress.value = 0;
                 });
+            pruneAssessment(assessed, scope.book, scan);
+            persistAssessment();
             progress.value = total;
             notice = 'Automatic assessment checks finished · ' + rounds + ' rounds · ' + selected.size
                 + ' entries ready for confirmation.';
@@ -695,6 +731,7 @@ function start() {
                 task.writing = true;
                 task.creating = true;
                 const io = hostIO({ context, scope, guard: task.guard, persist: log.persist,
+                    verifyTimeout: settings.verifyTimeout,
                     expect: expected => { task.expected = canonical(expected); },
                     created: stored => { task.creating = false; task.expected = canonical(stored); },
                     progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
@@ -765,8 +802,9 @@ function start() {
                 }
                 if (choice === 'assess') {
                     const missing = pending();
-                    const groups = missing.some(([,rows])=>rows.length) ? missing : scan.groups.map(g => [g,g.candidates]);
-                    if (await assessGroups(groups)) selected.clear();
+                    const reassess = !missing.some(([,rows])=>rows.length);
+                    const groups = reassess ? scan.groups.map(g => [g,g.candidates]) : missing;
+                    if (await assessGroups(groups, reassess)) selected.clear();
                     continue;
                 }
                 ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
@@ -798,7 +836,7 @@ function start() {
                     ensure(lock, 'Another tab is reconciling this book.');
                     await task.check();
                     task.writing = true;
-                    const io = hostIO({ context, scope, guard: task.guard, persist: log.persist,
+                    const io = hostIO({ context, scope, guard: task.guard, persist: log.persist, verifyTimeout: settings.verifyTimeout,
                         expect: expected => { task.expected = canonical(expected); }, progress: uid => {
                         label.textContent = 'Verifying UID ' + uid;
                         progress.value++;

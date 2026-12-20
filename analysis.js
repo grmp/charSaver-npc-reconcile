@@ -210,6 +210,14 @@ const invalidateRow = (row, message) => {
     row.parseComplete = false;
 };
 
+export function invalidScopes(scan) {
+    const names = new Set(scan.groups.map(group => group.name));
+    const book = [], group = [];
+    for (const row of scan.invalid)
+        (row.identityName && names.has(row.identityName) ? group : book).push(row);
+    return { book, group };
+}
+
 export function analyze(data, recent = 2) {
     const recentLimit = Number.isSafeInteger(recent) && recent >= 0 ? recent : 2;
     const groups = new Map(), invalid = [];

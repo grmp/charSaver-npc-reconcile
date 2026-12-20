@@ -37,6 +37,14 @@ export function scoreProblem(scores) {
     return first?.invalid ? 'Incomplete or invalid response' : first?.name;
 }
 
+// A score set is concluded when all six answers arrived valid; transport failures may be retried.
+export function settled(scores) {
+    return Object.keys(questions).every(name => {
+        const p = scores?.[name];
+        return Number.isFinite(p) && p >= 0 && p <= 1;
+    });
+}
+
 export function evidence(group, row, removals) {
     const groupProblem = group.assessmentProblem ?? group.problem;
     if (groupProblem || row.assessmentProblem || row.evidenceComplete === false) return null;
