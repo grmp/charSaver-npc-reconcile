@@ -133,7 +133,11 @@ test('missing connection explains setup, pending and protected rows have no chec
     ui.render();
     assert.match(ui.label.textContent,/Set up assessment/);
     assert.equal(ui.boxes().length,0);
-    assert.equal(ui.tab('Needs assessment').children[1].textContent,'2');
+    assert.equal(ui.tab('To assess').children[1].textContent,'2');
+    const rows = ui.main.tree.filter(element=>element.tag==='summary');
+    assert.equal(rows.length,2);
+    assert.ok(rows[0].tree.some(element=>element.textContent.includes('1 → 3')));
+    assert.ok(rows.every(row=>row.tree.every(element=>!/(UID|tokens|%)/.test(element.textContent))));
     ui.action('Set up assessment').onclick();
     assert.deepEqual(ui.choices,['setup']);
     ui.tab('Protected').onclick();
@@ -158,6 +162,7 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     b.decision = {scores:{...scores,historicalSignificance:.8},reason:'historicalSignificance',removals:[1,2]};
     ui.render();
     assert.equal(ui.boxes().length,1);
+    assert.equal(ui.main.tree.filter(element=>element.tag==='summary').length,1);
     assert.equal(ui.boxes()[0].checked,false);
     ui.action('Select eligible').onclick();
     assert.equal(ui.action('Auto-check selection').disabled,false);
@@ -174,7 +179,7 @@ test('filters preserve explicit selection, distinguish subset checks and explain
     assert.equal(ui.action('Deactivate selected').disabled,true);
 });
 
-test('collapsed rows list every failed assessment threshold and concurrent local protections',()=>{
+test('expanded rows list every failed assessment threshold and concurrent local protections',()=>{
     const ui = reviewFixture();
     const [row] = ui.scan.groups[0].candidates;
     row.decision = {reason:'fullySuperseded',scores:{
@@ -182,14 +187,16 @@ test('collapsed rows list every failed assessment threshold and concurrent local
         relationshipDevelopment:.1207,unresolvedConsequences:.0492,continuityRisk:.0246,
     }};
     ui.render();
-    const summaries = ui.main.tree.filter(e=>e.tag==='summary');
+    ui.tab('Protected').onclick();
+    const summaries = ui.main.tree.filter(e=>e.tag==='details');
     const lines = node => node.tree.filter(e=>e.className==='nr-reason').map(e=>e.textContent);
     assert.equal(lines(summaries[0]).length,3);
     assert.match(lines(summaries[0]).join(' '),/81.84%.*≥90%.*33.49%.*≤10%.*12.07%.*≤10%/);
     assert.match(lines(summaries.at(-1)).join(' '),/recent window.*current relationship value/);
     row.decision.scores = {fullySuperseded:.89999999, uniqueInformation:.10000001};
     ui.render();
-    const failed = lines(ui.main.tree.find(e=>e.tag==='summary'));
+    ui.tab('Protected').onclick();
+    const failed = lines(ui.main.tree.find(e=>e.tag==='details'));
     assert.equal(failed.length,6);
     assert.match(failed[0],/<90%/);
     assert.match(failed[1],/>10%/);
@@ -209,13 +216,13 @@ test('repeated dependency sources are aggregated with full details inside the ex
             blocksAssessment:true,category:'content-boundary',carryable:true,summaryDisposition:'carry-raw'},
     ];
     ui.render();
-    const summary = ui.main.tree.find(element=>element.tag==='summary' && element.tree.some(child=>
-        child.tag==='b' && child.textContent.startsWith('UID ' + row.entry.uid)));
-    const lines = summary.tree.filter(element=>element.className==='nr-reason').map(element=>element.textContent);
+    ui.tab('Protected').onclick();
+    const details = ui.main.tree.find(element=>element.tag==='details').tree;
+    const lines = details.filter(element=>element.className==='nr-reason').map(element=>element.textContent);
     assert.equal(lines.length,2);
     assert.match(lines[0],/^• 3 × Unresolved evidence · Ambiguous property boundary · dependent evidence$/);
     assert.match(lines[1],/UID 30.*entry scope/);
-    const details = summary.parent.tree;
+
     const fullLines = details.filter(element=>element.className==='nr-reason nr-protection-detail')
         .map(element=>element.textContent);
     assert.equal(fullLines.length,4);
@@ -257,7 +264,7 @@ test('summary actions stay disabled for book-wide identity and activation valida
         const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
         globalThis.document = ui;
         renderReview({scan,main,footer,label,selected:new Set(),writable:false,configured:false,
-            usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+            usage:()=>'',choose(){},summaryEnabled:true,summaryMode:true,summaryConfigured:true,summaryWritable:true});
         return main;
     };
     const invalid = structuredClone(data);
@@ -268,12 +275,12 @@ test('summary actions stay disabled for book-wide identity and activation valida
     const identity = renderSummary(analyze(invalid,1));
     assert.ok(identity.tree.some(element=>element.textContent==='Unresolved update identity in this book'));
     assert.equal(identity.tree.find(element=>element.textContent==='Create summary').disabled,true);
-    const raw = identity.tree.find(element=>element.textContent==='Overwrite with selected raw blocks');
+    const raw = identity.tree.find(element=>element.textContent==='Create summary');
     const box = identity.tree.find(element=>element.rawTarget?.blockId==='1:0');
     assert.ok(raw && box);
     box.checked = true;
     box.onchange();
-    assert.equal(raw.disabled,true);
+    assert.equal(identity.tree.find(element=>element.textContent==='Draft with selected settings').disabled,true);
     const unsupported = structuredClone(data);
     unsupported.entries[1].order = {};
     const activation = renderSummary(analyze(unsupported,1));
@@ -292,11 +299,10 @@ test('key union and latest role leave the normal summary action enabled',()=>{
     const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
     globalThis.document = ui;
     renderReview({scan:analyze(automatic,1),main,footer,label,selected:new Set(),writable:false,
-        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryMode:true,summaryConfigured:true,summaryWritable:true});
     assert.equal(main.tree.find(element=>element.textContent==='Create summary').disabled,false);
     assert.ok(main.tree.some(element=>element.textContent.includes('Keys merged · Role from newest update')));
-    assert.ok(main.tree.some(element=>element.textContent.startsWith(
-        'Activation differences · automatic key union/latest role · optional override:')));
+    assert.ok(main.tree.some(element=>element.textContent==='Settings that differ: key, role'));
 });
 
 test('previous summary role label matches the automatic policy',()=>{
@@ -315,10 +321,8 @@ test('previous summary role label matches the automatic policy',()=>{
     const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
     globalThis.document = ui;
     renderReview({scan:analyze(previous,1),main,footer,label,selected:new Set(),writable:false,
-        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryMode:true,summaryConfigured:true,summaryWritable:true});
     assert.equal(main.tree.find(element=>element.textContent==='Update summary').disabled,false);
     assert.ok(main.tree.some(element=>element.textContent.includes('Role from previous summary')));
-    assert.ok(main.tree.some(element=>element.textContent.startsWith(
-        'Activation differences · automatic key union/previous-summary role · optional override:')));
-    assert.ok(!main.tree.some(element=>element.textContent.includes('automatic key union/latest role')));
+    assert.ok(!main.tree.some(element=>element.textContent.includes('Role from newest update')));
 });

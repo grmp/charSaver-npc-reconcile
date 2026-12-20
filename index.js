@@ -441,6 +441,7 @@ function start() {
         reasoningDetails, reasoningText, initialNotice = '' }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
+        let summaryMode = Boolean(initialNotice);
         let notice = initialNotice, proposal = null, reasoningLogs = [];
         const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair' };
         const resetActivity = () => {
@@ -484,11 +485,13 @@ function start() {
         function step(current) {
             steps.replaceChildren();
             if (historyMode) return;
+            if (summaryMode) current = proposal ? 2 : 1;
             if (current === 3) {
                 el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
                 return;
             }
-            ['Local scan','Assessment','Select & confirm'].forEach((name,i) => {
+            const stages = summaryMode ? ['Scan', 'Draft & validate', 'Review & apply'] : ['Scan','Assess updates','Select & confirm'];
+            stages.forEach((name,i) => {
                 const node = el(steps,'span',(i < current ? '✓' : i+1) + '  ' + name,
                     i < current ? 'nr-done' : i === current ? 'nr-active' : '');
                 if (i === current) node.setAttribute('aria-current','step');
@@ -506,6 +509,7 @@ function start() {
             };
             signal.addEventListener('abort', stop, { once: true });
             main.replaceChildren(); footer.replaceChildren();
+            main.scrollTop = 0;
             progress.value = 0;
             progress.hidden = true;
             step(scan.groups.some(g=>g.candidates.some(eligible)) ? 2 : pending().some(([,rows])=>rows.length) ? 1 : 3);
@@ -537,7 +541,7 @@ function start() {
             if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
                 state: proposal.state, result: proposal.result, template: proposal.template, choose });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
-                summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
+                summaryMode, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
                 summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason });
             notice = '';
         });
@@ -713,6 +717,7 @@ function start() {
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
+                if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
                     if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '

@@ -154,7 +154,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(connectionTests[0].options.extractData, false);
     assert.deepEqual(warnings, []);
     const run = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    assert.equal(find('Create summary'), undefined);
+    find('NPC summaries').onclick();
     await until(() => find('Create summary'));
+    assert.equal(find('Assess candidates'), undefined);
     const create = find('Create summary');
     assert.equal(create.disabled, false);
     create.onclick();
@@ -162,7 +166,7 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(requests.length, 2);
     assert.ok(requestOptions.every(options => options.extractData === false));
     assert.equal(writes.length, 0);
-    assert.ok(modal().tree.some(element => element.textContent === 'Proposed npc_update'));
+    assert.ok(modal().tree.some(element => element.textContent === 'Proposed summary'));
     assert.ok(modal().tree.some(element => element.textContent.includes('Validate · request 2/2 · complete')));
     assert.ok(modal().tree.some(element => element.textContent.includes('Provider reasoning · post-response, not live')));
     assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic generation thinking')));
@@ -203,6 +207,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     saved.at(-1).status = 'interrupted';
     storage.set(journalKey, JSON.stringify(saved));
     const blockedRun = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    find('NPC summaries').onclick();
     await until(() => find('Update summary'));
     assert.equal(find('Update summary').disabled, true);
     assert.ok(modal().tree.some(element => element.textContent.includes('Unresolved summary batch')));
@@ -232,7 +238,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
     await blockedRun;
     const resolvedRun = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    assert.equal(find('Create summary'), undefined);
+    find('NPC summaries').onclick();
     await until(() => find('Create summary'));
+    assert.equal(find('Assess candidates'), undefined);
     assert.equal(find('Create summary').disabled, false);
     find('Close / cancel').onclick();
     await resolvedRun;
@@ -245,6 +255,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     generationMode = 'uncertainty';
     const uncertainWrites = writes.length;
     const uncertainRun = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    find('NPC summaries').onclick();
     await until(() => find('Create summary') && !find('Create summary').disabled);
     find('Create summary').onclick();
     await until(() => modal()?.tree.some(element => element.className === 'nr-reason nr-persistent-notice'
