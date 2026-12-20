@@ -10,13 +10,15 @@ class Element {
         this.children = [];
         this.value = this.textContent = '';
         this.inert = this.disabled = this.hidden = false;
+        this.attributes = {};
     }
     append(child) { this.children.push(child); child.parent = this; }
     add(child) { this.append(child); }
     replaceChildren(...children) { this.children = []; for (const child of children) this.append(child); }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
     addEventListener() {}
-    setAttribute() {}
+    setAttribute(key, value) { this.attributes[key] = String(value); }
+    removeAttribute(key) { delete this.attributes[key]; }
     showModal() { this.open = true; }
     focus() {}
     scrollIntoView() {}
@@ -51,8 +53,9 @@ const data = { entries: {
     1: entry(1, block(1).replace('role=partner; trust=1', 'background=shared text; trust=1\n    continued text'), 'Update #1 for Lena'),
     2: entry(2, block(2), 'Update #2 for Lena'),
 } };
-const storage = new Map(), warnings = [], confirmations = [], requests = [], connectionTests = [], writes = [];
-let freshGate = null;
+const storage = new Map(), warnings = [], confirmations = [], requests = [], requestOptions = [],
+    connectionTests = [], writes = [];
+let freshGate = null, generationMode = 'valid';
 const c = {
     extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
         summaryTimeout: 1, summaryInputLimit: 120000 }, connectionManager: { profiles: [
@@ -111,6 +114,7 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
                     usage: { prompt_tokens: 4, completion_tokens: 2 } };
             }
             requests.push(messages);
+            requestOptions.push(options);
             if (requests.length === 1) {
                 const { state } = JSON.parse(messages[1].content);
                 assert.ok(state.updates.some(update => update.unparsed === true
@@ -119,11 +123,15 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
                 const content = '<npc_update name="' + state.output.name + '" timestamp="' + state.output.timestamp + '">\n'
                     + '- Relationships=\n  - Marcus= role=partner; trust=high\n'
                     + '- Beliefs= Synthetic preserved fact\n</npc_update>';
-                return { content: JSON.stringify({ content, warnings: [], coverage: state.coverageIds.map(id => ({
-                    id, disposition: 'preserved', reason: 'Synthetic evidence',
-                })) }), usage: { input_tokens: 10, output_tokens: 5 } };
+                const uncertain = generationMode === 'uncertainty';
+                return { content: JSON.stringify({ content,
+                    warnings: uncertain ? ['Synthetic uncertainty'] : [],
+                    coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })),
+                }), usage: { input_tokens: 10, output_tokens: 5 },
+                reasoning: uncertain ? 'Synthetic uncertainty thinking' : 'Synthetic generation thinking' };
             }
-            return { content: JSON.stringify({ valid: true, issues: [] }), usage: { input_tokens: 10, output_tokens: 2 } };
+            return { content: JSON.stringify({ valid: true, issues: [] }), usage: { input_tokens: 10, output_tokens: 2 },
+                reasoning: 'Synthetic validation thinking' };
         },
     };
     Object.assign(globalThis, { document, Option: class extends Element {
@@ -152,10 +160,15 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     create.onclick();
     await until(() => find('Apply summary'));
     assert.equal(requests.length, 2);
+    assert.ok(requestOptions.every(options => options.extractData === false));
     assert.equal(writes.length, 0);
     assert.ok(modal().tree.some(element => element.textContent === 'Proposed npc_update'));
+    assert.ok(modal().tree.some(element => element.textContent.includes('Validate · request 2/2 · complete')));
+    assert.ok(modal().tree.some(element => element.textContent.includes('Provider reasoning · post-response, not live')));
+    assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic generation thinking')));
+    assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic validation thinking')));
     find('Apply summary').onclick();
-    await run;
+    await until(() => find('Update summary') && modal());
     const uid = Number(writes.find(write => write[0] === 'create')[1]);
     assert.equal(data.entries[uid].comment, summaryComment('Lena'));
     assert.equal(data.entries[uid].disable, false);
@@ -165,6 +178,13 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(requests.length, 2);
     assert.ok(confirmations.some(message => message.includes('Source UIDs 1, 2')));
     assert.deepEqual(warnings, []);
+    assert.ok(input.disabled && form.inert && modal());
+    assert.ok(modal().tree.some(element => element.textContent.includes('Summary compaction complete · UID ' + uid)));
+    const appliedJournalKey = [...storage.keys()].find(key => key.startsWith('npc-reconcile-journal:'));
+    assert.ok(appliedJournalKey);
+    assert.doesNotMatch(storage.get(appliedJournalKey), /Synthetic generation thinking|Synthetic validation thinking/);
+    find('Close / cancel').onclick();
+    await run;
     assert.ok(!input.disabled && !form.inert && !modal());
     const undo = find('Reconciliation history').onclick();
     await until(() => find('Undo summary compaction'));
@@ -220,5 +240,25 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(requests.length, requestCount);
     assert.equal(writes.length, writeCount);
     assert.deepEqual(warnings, []);
+
+    requests.length = requestOptions.length = 0;
+    generationMode = 'uncertainty';
+    const uncertainWrites = writes.length;
+    const uncertainRun = find('Scan now').onclick();
+    await until(() => find('Create summary') && !find('Create summary').disabled);
+    find('Create summary').onclick();
+    await until(() => modal()?.tree.some(element => element.className === 'nr-reason nr-persistent-notice'
+        && element.textContent.includes('Summary generation reported uncertainty: Synthetic uncertainty')));
+    assert.equal(requests.length, 1);
+    assert.equal(writes.length, uncertainWrites);
+    assert.equal(find('Apply summary'), undefined);
+    assert.ok(find('Create summary') && !find('Create summary').disabled);
+    assert.ok(input.disabled && form.inert && modal());
+    assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic uncertainty thinking')));
+    assert.deepEqual(warnings, []);
+    find('Close / cancel').onclick();
+    await uncertainRun;
+    assert.ok(!input.disabled && !form.inert && !modal());
+    generationMode = 'valid';
     delete globalThis.__summaryService;
 });

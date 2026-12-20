@@ -338,6 +338,13 @@ function start() {
                     const label = el(header, 'div', 'Reading lorebook…', 'nr-guide');
                     label.setAttribute('role','status');
                     const progress = el(header, 'progress');
+                    const activity = el(header, 'div', '', 'nr-activity');
+                    activity.hidden = true;
+                    const activityStatus = el(activity, 'div', '', 'nr-help');
+                    const reasoningDetails = el(activity, 'details', '', 'nr-reasoning');
+                    reasoningDetails.hidden = true;
+                    el(reasoningDetails, 'summary', 'Provider reasoning · post-response, not live');
+                    const reasoningText = el(reasoningDetails, 'pre');
                     const main = el(dialog, 'main'), footer = el(dialog, 'footer');
                     dialog.oncancel = event => { event.preventDefault(); cancelTask(); };
                     dialog.showModal();
@@ -362,7 +369,8 @@ function start() {
                     const writable = capable && !unresolved.length;
                     const summaryWritable = Boolean(writable && context().SlashCommandParser?.commands?.createentry?.callback);
                     let current = { task, scan, log, writable, summaryWritable, historyWritable: capable,
-                        blockedReason, historyMode, main, footer, steps, label, progress }, outcome,
+                        blockedReason, historyMode, main, footer, steps, label, progress,
+                        activity, activityStatus, reasoningDetails, reasoningText }, outcome,
                         resolutionRequired = Boolean(unresolved.length), reason = blockedReason, refreshOnly = false;
                     while (true) {
                         let latestLog = current.log, resolutionScan = current.scan, reviewResult;
@@ -379,9 +387,23 @@ function start() {
                             task.data = await fresh(context(), scope.book);
                             task.guard();
                             resolutionScan = analyze(task.data, settings.recent);
-                            const evidenceProblem = summaryScanProblem(resolutionScan,
-                                reviewResult?.type === 'summary-applied' ? reviewResult.name : null);
-                            if (!latestUnresolved.length && !evidenceProblem) break;
+                            const applied = reviewResult?.type === 'summary-applied' ? reviewResult : null;
+                            const evidenceProblem = summaryScanProblem(resolutionScan, applied?.name ?? null);
+                            if (!latestUnresolved.length && !evidenceProblem) {
+                                if (!applied || task.stopAfterCurrent) break;
+                                task.controller = new AbortController();
+                                task.writing = false;
+                                task.creating = false;
+                                task.stopAfterCurrent = false;
+                                current = { task, scan: resolutionScan, log: latestLog, writable: capable,
+                                    summaryWritable: Boolean(capable
+                                        && context().SlashCommandParser?.commands?.createentry?.callback),
+                                    historyWritable: capable, blockedReason: '', historyMode: false,
+                                    main, footer, steps, label, progress,
+                                    activity, activityStatus, reasoningDetails, reasoningText,
+                                    initialNotice: 'Summary compaction complete · UID ' + applied.uid };
+                                continue;
+                            }
                             resolutionRequired = true;
                             reason = [...latestUnresolved.map(batch => 'batch ' + batch.id), evidenceProblem]
                                 .filter(Boolean).join(' · ') + '. Chat remains locked until manual resolution or page reload.';
@@ -398,7 +420,8 @@ function start() {
                         task.stopAfterCurrent = false;
                         current = { task, scan: resolutionScan, log: latestLog, writable: false, summaryWritable: false,
                             historyWritable: capable, blockedReason: reason, historyMode: true,
-                            main, footer, steps, label, progress };
+                            main, footer, steps, label, progress,
+                            activity, activityStatus, reasoningDetails, reasoningText };
                         notify(reason);
                     }
                     if (outcome) throw outcome;
@@ -414,10 +437,50 @@ function start() {
     }
 
     async function review({ task, scan, log, writable, summaryWritable, historyWritable, blockedReason,
-        historyMode, main, footer, steps, label, progress }) {
+        historyMode, main, footer, steps, label, progress, activity, activityStatus,
+        reasoningDetails, reasoningText, initialNotice = '' }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
-        let notice = '', proposal = null;
+        let notice = initialNotice, proposal = null, reasoningLogs = [];
+        const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair' };
+        const resetActivity = () => {
+            activity.hidden = true;
+            activityStatus.textContent = reasoningText.textContent = '';
+            reasoningDetails.hidden = true;
+            reasoningDetails.open = false;
+            reasoningLogs = [];
+        };
+        const showSummaryProgress = (event, npc) => {
+            const base = (stageNames[event.stage] || event.stage)
+                + ' · request ' + event.request + '/' + event.maxRequests;
+            activity.hidden = false;
+            if (event.status === 'running') {
+                progress.hidden = false;
+                progress.max = event.maxRequests;
+                progress.removeAttribute('value');
+                activityStatus.textContent = base + ' · in progress';
+                label.textContent = base + ' · ' + npc;
+                return;
+            }
+            if (event.status === 'cancelled' || event.status === 'declined') {
+                progress.hidden = true;
+                activityStatus.textContent = base + ' · ' + event.status;
+                label.textContent = activityStatus.textContent + ' · ' + npc;
+                return;
+            }
+            progress.hidden = false;
+            progress.max = event.maxRequests;
+            progress.value = event.request;
+            const meta = [Number.isFinite(event.ms) ? event.ms + ' ms' : '',
+                event.usage ? 'tokens ' + event.usage.join('/') : ''].filter(Boolean).join(' · ');
+            activityStatus.textContent = base + ' · complete' + (meta ? ' · ' + meta : '');
+            label.textContent = activityStatus.textContent + ' · ' + npc;
+            if (event.reasoning?.trim()) {
+                reasoningLogs.push(base + '\n' + event.reasoning);
+                reasoningText.textContent = reasoningLogs.join('\n\n');
+                reasoningDetails.hidden = false;
+            }
+        };
         function step(current) {
             steps.replaceChildren();
             if (historyMode) return;
@@ -547,24 +610,36 @@ function start() {
             if (!confirm('Generate and independently validate a summary for ' + group.name + ' with up to '
                 + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.')) return;
             step(1);
+            resetActivity();
+            activity.hidden = false;
+            activityStatus.textContent = 'Preparing summary request · ' + group.name;
             progress.hidden = false;
             progress.max = 2;
-            progress.value = 0;
-            label.textContent = 'Generating summary · ' + group.name;
+            progress.removeAttribute('value');
+            label.textContent = 'Preparing summary · ' + group.name;
             const service = await getProfileService();
-            const result = await generateSummary(built.state, { service, profileId: settings.summaryProfile,
-                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout }, signal, requestProfile, async error => {
-                const approved = confirm('The model returned an invalid npc_update: ' + error.message
-                    + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
-                    + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
-                if (approved) {
-                    progress.max = 3;
-                    progress.value = 1;
-                    label.textContent = 'Repairing summary format · ' + group.name;
-                }
-                return approved;
-            });
-            if (!result) return;
+            let result, declineNotice = '';
+            try {
+                result = await generateSummary(built.state, { service, profileId: settings.summaryProfile,
+                    maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false },
+                signal, requestProfile, async error => {
+                    const approved = confirm('The model returned an invalid npc_update: ' + error.message
+                        + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
+                        + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
+                    if (!approved) declineNotice = error.message;
+                    return approved;
+                }, event => showSummaryProgress(event, group.name));
+            } catch (error) {
+                if (error.name === 'AbortError') throw error;
+                error.summaryGeneration = true;
+                throw error;
+            }
+            if (!result) {
+                progress.hidden = true;
+                notice = declineNotice ? 'Summary generation cancelled · ' + declineNotice
+                    : 'Summary generation cancelled.';
+                return;
+            }
             progress.value = progress.max;
             await task.check();
             proposal = { group, state: built.state, result, template, rawOverrides: approvedRaw };
@@ -629,12 +704,13 @@ function start() {
                 newUid = applied.uid;
             });
             notify('Summary compaction complete · UID ' + newUid);
-            return { type: 'summary-applied', name: group.name };
+            return { type: 'summary-applied', name: group.name, uid: newUid };
         }
         while (!signal.aborted) {
             task.guard();
             const choice = await action();
             if (choice === 'close') return;
+            activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
                 if (choice?.type === 'resolveSummary') {
@@ -657,7 +733,17 @@ function start() {
                     return;
                 }
                 if (choice?.type === 'summary') {
-                    await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
+                    try {
+                        await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
+                    } catch (error) {
+                        if (!error.summaryGeneration) throw error;
+                        proposal = null;
+                        progress.hidden = true;
+                        activity.hidden = false;
+                        activityStatus.textContent = 'Summary generation failed · ' + error.message;
+                        notice = error.message;
+                        label.textContent = notice;
+                    }
                     continue;
                 }
                 if (choice === 'applySummary') {

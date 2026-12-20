@@ -15,7 +15,7 @@ function responseDetails(result) {
     const output = raw?.output_tokens ?? raw?.completion_tokens;
     const usage = [input, output].every(n => Number.isSafeInteger(n) && n >= 0) ? [input, output] : null;
     return { text, usage, finishReason: choice?.finish_reason ?? choice?.native_finish_reason,
-        reasoning: message?.reasoning ?? result?.reasoning };
+        reasoning: message?.reasoning ?? message?.reasoning_content ?? choice?.reasoning ?? result?.reasoning };
 }
 
 export function supportedProfiles(c, service) {
@@ -71,7 +71,9 @@ export async function requestProfile(config, messages, signal) {
                 throw responseError('Summary response contained reasoning but no content; increase Summary max output tokens');
             throw responseError('Empty summary response');
         }
-        return { text: response.text, usage: response.usage, ms: Math.round(performance.now() - start) };
+        return { text: response.text, usage: response.usage, ms: Math.round(performance.now() - start),
+            ...(typeof response.reasoning === 'string' && response.reasoning.trim()
+                ? { reasoning: response.reasoning } : {}) };
     } catch (error) {
         if (signal?.aborted) {
             const cancelled = Error('Summary request cancelled');

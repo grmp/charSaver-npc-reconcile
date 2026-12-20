@@ -366,13 +366,15 @@ test('summary content validation requires one exact standard npc_update', () => 
 });
 test('generation requires strict content, complete coverage and independent validation', async () => {
     const state = summaryEvidence(group(fixture())).state;
-    const calls = [];
+    const calls = [], progress = [];
     const request = async (config, messages) => {
         calls.push(messages);
-        return calls.length === 1 ? { text: JSON.stringify(proposal(state)), usage: [10, 5], ms: 2 }
-            : { text: JSON.stringify({ valid: true, issues: [] }), usage: [20, 3], ms: 4 };
+        return calls.length === 1 ? { text: JSON.stringify(proposal(state)), usage: [10, 5], ms: 2,
+            reasoning: 'Synthetic generation thinking' }
+            : { text: JSON.stringify({ valid: true, issues: [] }), usage: [20, 3], ms: 4,
+                reasoning: 'Synthetic validation thinking' };
     };
-    const result = await generateSummary(state, {}, null, request);
+    const result = await generateSummary(state, {}, null, request, null, event => progress.push(event));
     assert.equal(calls.length, 2);
     assert.match(calls[0][0].content, /semantically lossless/);
     assert.match(calls[0][0].content, /standalone prose/);
@@ -385,6 +387,13 @@ test('generation requires strict content, complete coverage and independent vali
     assert.match(calls[1][0].content, /delimiter/);
     assert.deepEqual(result.usage, [30, 8]);
     assert.equal(result.ms, 6);
+    assert.deepEqual(progress.map(event => [event.stage, event.status, event.request, event.maxRequests]), [
+        ['generate', 'running', 1, 2], ['generate', 'complete', 1, 2],
+        ['validate', 'running', 2, 2], ['validate', 'complete', 2, 2],
+    ]);
+    assert.deepEqual(progress.filter(event => event.status === 'complete').map(event => event.reasoning),
+        ['Synthetic generation thinking', 'Synthetic validation thinking']);
+    assert.equal(Object.hasOwn(result, 'reasoning'), false);
     assert.match(result.content, /^<npc_update /);
     const parsed = parseSummaryProposal(JSON.stringify(proposal(state)), state);
     assert.equal(parsed.coverage.length, state.coverageIds.length);
@@ -400,16 +409,19 @@ test('generation requires strict content, complete coverage and independent vali
         }));
         assert.equal(count, 1);
     }
+    await assert.rejects(generateSummary(state, {}, null, async () => ({ text: JSON.stringify({
+        ...proposal(state), warnings: ['Synthetic uncertainty'],
+    }) })), error => error.code === 'SUMMARY_UNCERTAINTY' && error.message.includes('Synthetic uncertainty'));
     await assert.rejects(generateSummary(state, {}, null, async (config, messages) => ({
         text: messages[0].content.startsWith('Create') ? JSON.stringify(proposal(state)) : JSON.stringify({ valid: false, issues: ['missing fact'] }),
-    })), /validation reported/);
+    })), /validation reported.*missing fact/);
     await assert.rejects(generateSummary(state, {}, null, async () => ({ text: 'not json' })), /not valid JSON/);
     await assert.rejects(generateSummary(state, { maxTokens: 1 }, null,
         async () => ({ text: JSON.stringify(proposal(state)) })), /token estimate/);
 });
 test('authorized format repair preserves strict validation and aggregates usage', async () => {
     const state = summaryEvidence(group(fixture())).state;
-    const calls = [], authorizations = [];
+    const calls = [], authorizations = [], progress = [];
     const request = async (config, messages) => {
         calls.push(messages);
         if (calls.length === 1) return { text: JSON.stringify(malformedProposal(state)), usage: [1, 1], ms: 1 };
@@ -419,8 +431,13 @@ test('authorized format repair preserves strict validation and aggregates usage'
     const result = await generateSummary(state, {}, null, request, async error => {
         authorizations.push(error);
         return true;
-    });
+    }, event => progress.push(event));
     assert.equal(calls.length, 3);
+    assert.deepEqual(progress.map(event => [event.stage, event.status, event.request, event.maxRequests]), [
+        ['generate', 'running', 1, 2], ['generate', 'complete', 1, 2],
+        ['repair', 'running', 2, 3], ['repair', 'complete', 2, 3],
+        ['validate', 'running', 3, 3], ['validate', 'complete', 3, 3],
+    ]);
     assert.equal(authorizations.length, 1);
     assert.equal(authorizations[0].code, 'INVALID_SUMMARY_CONTENT');
     assert.match(authorizations[0].message, /Malformed property/);
@@ -440,13 +457,15 @@ test('authorized format repair preserves strict validation and aggregates usage'
 test('declined format repair sends no additional requests', async () => {
     const state = summaryEvidence(group(fixture())).state;
     let calls = 0, authorizations = 0;
+    const progress = [];
     const result = await generateSummary(state, {}, null, async () => {
         calls++;
         return { text: JSON.stringify(malformedProposal(state)) };
-    }, async () => { authorizations++; return false; });
+    }, async () => { authorizations++; return false; }, event => progress.push(event));
     assert.equal(result, null);
     assert.equal(calls, 1);
     assert.equal(authorizations, 1);
+    assert.deepEqual(progress.at(-1), { stage: 'repair', status: 'declined', request: 2, maxRequests: 3 });
 });
 
 test('format repair still requires independent validation', async () => {
@@ -516,6 +535,20 @@ test('raw connection diagnostics distinguish token limits and normalize successf
         [{ role: 'user', content: 'Synthetic request' }], null);
     assert.equal(result.text, '{"ok":true}');
     assert.deepEqual(result.usage, [4, 2]);
+});
+test('raw summary responses expose provider reasoning as metadata', async () => {
+    let options;
+    const service = { sendRequest: async (id, messages, maxTokens, received) => {
+        options = received;
+        return { choices: [{ finish_reason: 'stop', message: {
+            content: '{"ok":true}', reasoning_content: 'Synthetic thinking',
+        } }], usage: { prompt_tokens: 4, completion_tokens: 2 } };
+    } };
+    const result = await requestProfile({ service, profileId: 'p1', maxTokens: 100, timeout: 1, extractData: false },
+        [{ role: 'user', content: 'Synthetic request' }], null);
+    assert.equal(options.extractData, false);
+    assert.equal(result.text, '{"ok":true}');
+    assert.equal(result.reasoning, 'Synthetic thinking');
 });
 test('summary connection test budget allows reasoning without exceeding the configured cap', async () => {
     const { summaryTestTokens } = await import('../profile-connection.js');

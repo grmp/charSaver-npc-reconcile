@@ -18,6 +18,7 @@ class Element {
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
     addEventListener() {}
     setAttribute(key, value) { this.attributes[key] = value; }
+    removeAttribute(key) { delete this.attributes[key]; }
     showModal() { this.open = true; }
     focus() {}
     scrollIntoView() {}
@@ -202,8 +203,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     assert.ok(modal().tree.some(element => element.textContent.startsWith('Activation override:')));
     const originalContent = [data.entries[1].content, data.entries[2].content];
     find('Apply summary').onclick();
-    await until(() => !modal());
-    await run;
+    await until(() => find('Update summary') && modal());
     const uid = Number(writes.find(write => write[0] === 'create')[1]);
     assert.equal(data.entries[uid].comment, summaryComment('Lena'));
     assert.equal(data.entries[uid].disable, false);
@@ -226,6 +226,10 @@ test('combined overrides repair format with approval and scope the post-apply sc
     assert.doesNotMatch(JSON.stringify(batch), /broken row|Keep this qualification/);
     assert.equal(requests.length, 3);
     assert.deepEqual(warnings, []);
+    assert.ok(input.disabled && form.inert && modal());
+    find('Close / cancel').onclick();
+    await run;
+    assert.ok(!input.disabled && !form.inert && !modal());
 
     data = fixture();
     shareData = true;

@@ -465,7 +465,11 @@ export function parseSummaryProposal(text, state) {
         || Object.keys(value).some(key => !['content', 'coverage', 'warnings'].includes(key))
         || !Array.isArray(value.warnings) || value.warnings.some(warning => typeof warning !== 'string'))
         throw Error('Summary response has an invalid structure');
-    if (value.warnings.length) throw Error('Summary generation reported uncertainty');
+    if (value.warnings.length) {
+        const error = Error('Summary generation reported uncertainty: ' + value.warnings.join(' · '));
+        error.code = 'SUMMARY_UNCERTAINTY';
+        throw error;
+    }
     return {
         content: validateSummaryContent(value.content, state.output),
         coverage: coverage(value.coverage, state),
@@ -538,7 +542,12 @@ function validatedAnswer(text) {
         || typeof value.valid !== 'boolean' || !Array.isArray(value.issues)
         || value.issues.some(issue => typeof issue !== 'string'))
         throw Error('Summary validation has an invalid structure');
-    if (!value.valid || value.issues.length) throw Error('Summary validation reported possible information loss');
+    if (!value.valid || value.issues.length) {
+        const error = Error('Summary validation reported possible information loss'
+            + (value.issues.length ? ': ' + value.issues.join(' · ') : ''));
+        error.code = 'SUMMARY_VALIDATION_FAILED';
+        throw error;
+    }
 }
 
 const responseText = response => typeof response === 'string' ? response : response.text;
@@ -548,22 +557,38 @@ const combinedUsage = responses => responses.every(response => response?.usage) 
 ] : null;
 const combinedMs = responses => responses.reduce((total, response) => total + (response.ms || 0), 0);
 
-async function repairSummary(state, first, error, config, signal, request) {
+const reportProgress = (callback, stage, status, request, maxRequests, response = null) => {
+    if (!callback) return;
+    callback({ stage, status, request, maxRequests,
+        ...(response && typeof response === 'object' ? { ms: response.ms, usage: response.usage,
+            ...(typeof response.reasoning === 'string' && response.reasoning.trim()
+                ? { reasoning: response.reasoning } : {}) } : {}),
+    });
+};
+
+async function repairSummary(state, first, error, config, signal, request, onProgress) {
+    reportProgress(onProgress, 'repair', 'running', 2, 3);
     const repair = await request(config, repairMessages(state, responseText(first), error.message), signal);
     signal?.throwIfAborted();
+    reportProgress(onProgress, 'repair', 'complete', 2, 3, repair);
     const proposal = parseSummaryProposal(responseText(repair), state);
     if (Number.isSafeInteger(config.maxTokens) && proposal.content.length > config.maxTokens * 4)
         throw Error('Summary output exceeds the configured token estimate');
+    reportProgress(onProgress, 'validate', 'running', 3, 3);
     const validation = await request(config, validationMessages(state, proposal), signal);
     signal?.throwIfAborted();
+    reportProgress(onProgress, 'validate', 'complete', 3, 3, validation);
     validatedAnswer(responseText(validation));
     const responses = [first, repair, validation];
     return { ...proposal, usage: combinedUsage(responses), ms: combinedMs(responses) };
 }
 
-export async function generateSummary(state, config, signal, request = requestProfile, repairAuthorization = null) {
+export async function generateSummary(state, config, signal, request = requestProfile,
+    repairAuthorization = null, onProgress = null) {
+    reportProgress(onProgress, 'generate', 'running', 1, 2);
     const first = await request(config, generationMessages(state), signal);
     signal?.throwIfAborted();
+    reportProgress(onProgress, 'generate', 'complete', 1, 2, first);
     let proposal;
     try { proposal = parseSummaryProposal(responseText(first), state); }
     catch (error) {
@@ -572,13 +597,18 @@ export async function generateSummary(state, config, signal, request = requestPr
         const authorized = await repairAuthorization({ code: error.code, message: error.message,
             proposalText: responseText(first) });
         signal?.throwIfAborted();
-        if (!authorized) return null;
-        return repairSummary(state, first, error, config, signal, request);
+        if (!authorized) {
+            reportProgress(onProgress, 'repair', 'declined', 2, 3);
+            return null;
+        }
+        return repairSummary(state, first, error, config, signal, request, onProgress);
     }
     if (Number.isSafeInteger(config.maxTokens) && proposal.content.length > config.maxTokens * 4)
         throw Error('Summary output exceeds the configured token estimate');
+    reportProgress(onProgress, 'validate', 'running', 2, 2);
     const second = await request(config, validationMessages(state, proposal), signal);
     signal?.throwIfAborted();
+    reportProgress(onProgress, 'validate', 'complete', 2, 2, second);
     validatedAnswer(responseText(second));
     const responses = [first, second];
     return { ...proposal, usage: combinedUsage(responses), ms: combinedMs(responses) };

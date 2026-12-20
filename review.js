@@ -137,6 +137,10 @@ function evidence(details, row, usage, protectionLines = []) {
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
     summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
     summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '' }) {
+    if (notice) {
+        const panel = el(main, 'div', notice, 'nr-reason nr-persistent-notice');
+        panel.setAttribute('role', 'status');
+    }
     const groups = [...scan.groups];
     if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, blocks:[] });
     const entries = groups.flatMap(group => group.rows.map(row => ({group, row, state:classify(group,row)})));

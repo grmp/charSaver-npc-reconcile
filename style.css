@@ -54,6 +54,17 @@
 #npc-reconcile-task .nr-steps .nr-active { border-color:var(--amber); color:var(--amber); }
 #npc-reconcile-task .nr-guide { margin-top:9px; }
 #npc-reconcile-task progress { width:100%; accent-color:var(--mint); }
+#npc-reconcile-task .nr-activity {
+    max-height:180px; overflow:auto; margin-top:8px; padding:8px;
+    border:1px solid var(--line); border-radius:8px; background:var(--well);
+}
+#npc-reconcile-task .nr-activity .nr-help { margin:0 0 6px; }
+#npc-reconcile-task .nr-reasoning pre { max-height:120px; overflow:auto; margin:6px 0 0; }
+#npc-reconcile-task .nr-persistent-notice {
+    display:block; margin:0 0 10px; padding:8px 10px; color:var(--ink);
+    border:1px solid var(--line); border-left:3px solid var(--amber); border-radius:8px;
+    background:var(--tile); white-space:pre-wrap;
+}
 #npc-reconcile-task main { display:block; overflow:auto; min-height:0; padding:0 18px 12px; scrollbar-color:#ffffff30 transparent; }
 #npc-reconcile-task .nr-ready { --tone:var(--mint); }
 #npc-reconcile-task .nr-pending { --tone:var(--amber); }
