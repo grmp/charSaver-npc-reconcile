@@ -107,7 +107,7 @@ test('raw issue offsets and content remain exact for one block in a multi-block 
     assert.equal(packet.end, sourceIssue.end - source.start);
     assert.equal(flagged.content.slice(packet.start, packet.end), source.segments[sourceIssue.segmentIndex].raw);
     assert.equal(source.segments.map(segment => segment.raw).join(''), source.content);
-    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.deepEqual(built.state.coverageIds, ['update:1', 'update:2']);
     assert.deepEqual(Object.keys(built.state.approvedRawOverrides[0]).sort(),
         ['blockId', 'confirmed', 'kind', 'uid']);
     assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(proposal(built.state)), built.state));
@@ -126,7 +126,7 @@ test('each malformed block needs its own approval and multiple blocks can be app
     assert.ok(built.state, built.reason);
     assert.equal(built.rawOverrides.length, 2);
     assert.equal(built.state.updates.filter(update => update.unparsed === true).length, 2);
-    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.deepEqual(built.state.coverageIds, ['update:1', 'update:2']);
     assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(proposal(built.state)), built.state));
 });
 

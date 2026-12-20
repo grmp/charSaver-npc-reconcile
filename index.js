@@ -277,7 +277,6 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
-                const fingerprint = await hash(task.data);
                 const scan = analyze(task.data, settings.recent);
                 // Reuse earlier assessment results for NPCs whose entries and candidate set did not change.
                 await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
@@ -288,10 +287,12 @@ function start() {
                     // One full verification per pass; host events abort the task on any book change.
                     await task.check();
                 }
+                const marks = new Map();
+                for (const group of scan.groups) marks.set(group.name, await assessmentMark(group));
+                const fingerprint = await hash([...marks].map(([name, mark]) => [name, mark.mark, mark.candidates]));
                 if (settings.paid && key) {
-                    assessed = { book: scope.book, groups: new Map() };
-                    for (const group of scan.groups) assessed.groups.set(group.name, await assessmentMark(group));
-                    cached = { book: scope.book, fingerprint, scan, scope };
+                    assessed = { book: scope.book, groups: marks };
+                    cached = { book: scope.book, bookFingerprint: await hash(task.data), scan, scope };
                 }
                 task.guard();
                 const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
@@ -342,8 +343,10 @@ function start() {
                     dialog.showModal();
                     task.data = await fresh(context(), scope.book);
                     task.guard();
-                    const scan = cached && canonical(cached.scope) === canonical(scope) && cached.fingerprint === await hash(task.data)
-                        ? structuredClone(cached.scan) : analyze(task.data, settings.recent);
+                    const useCached = cached && canonical(cached.scope) === canonical(scope)
+                        && cached.bookFingerprint === await hash(task.data);
+                    const scan = useCached ? structuredClone(cached.scan) : analyze(task.data, settings.recent);
+                    if (!useCached) await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
                     cached = null;
                     await audit;
                     let log;
@@ -428,7 +431,7 @@ function start() {
                 if (i === current) node.setAttribute('aria-current','step');
             });
         }
-        const pending = () => scan.groups.filter(g=>g.profiles.length === 1).map(g=>[g,g.candidates.filter(r=>!r.decision)]);
+        const pending = () => scan.groups.map(g=>[g,g.candidates.filter(r=>!r.decision)]);
         const selected = new Set();
         const writeNotice = blockedReason ? ' · ' + blockedReason
             : writable ? '' : ' · Review only. Import monitoring, storage, lock or field command unavailable.';
@@ -476,8 +479,8 @@ function start() {
             notice = '';
         });
         async function assessGroups(groups) {
-            const count = groups.reduce((n,[g,rows]) => n + (g.profiles.length === 1 ? rows.length : 0), 0);
-            if (!count) { notify('Complete profile evidence is unavailable.'); return false; }
+            const count = groups.reduce((n,[g,rows]) => n + rows.length, 0);
+            if (!count) { notify('No update evidence requires assessment.'); return false; }
             const profile = config();
             if (!confirm('Assess the proposed removal set with up to ' + count + ' paid requests? Only the affected NPC evidence will be sent.')) return false;
             step(1);

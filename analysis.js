@@ -1,7 +1,7 @@
-import { attrs, PARSER_VERSION, classifyIssue, parseUpdateBlocks } from './parser.js';
+import { PARSER_VERSION, classifyIssue, parseUpdateBlocks } from './parser.js';
 
 export { parseUpdateBlocks } from './parser.js';
-export const ANALYSIS_VERSION = `5.${PARSER_VERSION}`;
+export const ANALYSIS_VERSION = `6.${PARSER_VERSION}`;
 export const estimate = text => Math.ceil(text.length / 4);
 export const summaryComment = name => 'Update ' + name + ' Summary';
 export const canonical = value => JSON.stringify(value, (_, v) =>
@@ -30,6 +30,17 @@ export function resolveBook(settings = {}, metadata = {}, cards = [], id, manual
     return { book: book || '', scope: 'Character' };
 }
 
+const isProfileEnvelope = text => {
+    const tags = /<(\/?)npc(?=[\s>])[^>]*>/gi, first = tags.exec(text);
+    if (!first || first.index !== 0 || first[1]) return false;
+    let depth = 1;
+    for (let match = tags.exec(text); match; match = tags.exec(text)) {
+        depth += match[1] ? -1 : 1;
+        if (depth === 0) return match.index + match[0].length === text.length;
+        if (depth < 0) return false;
+    }
+    return false;
+};
 const time = block => Date.parse(block.timestamp + 'Z');
 const finiteTime = block => Number.isFinite(time(block));
 const unique = values => [...new Set(values.filter(Boolean))];
@@ -203,7 +214,7 @@ export function analyze(data, recent = 2) {
     const recentLimit = Number.isSafeInteger(recent) && recent >= 0 ? recent : 2;
     const groups = new Map(), invalid = [];
     function group(name) {
-        if (!groups.has(name)) groups.set(name, { name, profiles: [], rows: [], summaries: [], blocks: [],
+        if (!groups.has(name)) groups.set(name, { name, rows: [], summaries: [], blocks: [],
             current: [], issues: [], assessmentInputs: [], summaryBlockers: [], carryableIssues: [],
             evidenceSources: [], rawEvidenceComplete: false, tieGroups: [] });
         return groups.get(name);
@@ -211,16 +222,12 @@ export function analyze(data, recent = 2) {
     for (const [id, entry] of Object.entries(data.entries)) {
         if (entry.disable) continue;
         const rawText = String(entry.content ?? ''), text = rawText.trim();
+        const hasUpdate = /<npc_update\b/i.test(text);
+        // Profile skipping must never hide a genuine update opening.
+        if (!hasUpdate && !/<!|<\?/.test(text) && isProfileEnvelope(text)) continue;
         const comment = String(entry.comment || '');
         const summary = /^Update (.+) Summary$/.exec(comment);
-        const profile = /^<npc\s([^>]*)>([\s\S]+)<\/npc>$/.exec(text);
-        if (profile && !summary && !/<\/?npc\b|<\/?npc_update\b/i.test(profile[2])) {
-            const { name } = attrs(' ' + profile[1]);
-            if (name && profile[2].trim()) group(name).profiles.push(entry);
-            continue;
-        }
-        if (!summary && !/<\/?npc_update\b/i.test(text)
-            && !/^Update (?:for |#\d+ for |.+ #\d+$)/.test(comment)) continue;
+        if (!summary && !hasUpdate) continue;
         const parsed = parseUpdateBlocks(rawText, { strict: Boolean(summary) });
         const blocks = parsed.blocks.map(block => normalizeBlock(block, entry.uid));
         const name = blocks[0]?.name;

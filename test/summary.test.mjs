@@ -17,7 +17,7 @@ const stamp = minute => '2025-07-12T10:' + String(minute).padStart(2, '0');
 
 function fixture() {
     return { entries: {
-        0: entry(0, '<npc name="Lena">Original profile</npc>', { comment: 'Profile' }),
+        0: entry(0, '<npc name="Lena">Original profile</npc>', { comment: 'Cast' }),
         1: entry(1, block(stamp(1), relationships('low') + '\n- Beliefs= Keep this qualification')),
         2: entry(2, block(stamp(2), relationships('high'))),
         3: entry(3, block(stamp(3), relationships('secret')), { disable: true }),
@@ -88,23 +88,36 @@ test('malformed summary identity fails closed', () => {
     assert.equal(analyze(data, 0).invalid.length, 1);
     assert.match(group(data).problem, /Unresolved update identity/);
 });
-test('profile-shaped content with an exact summary comment is invalid', () => {
-    const data = fixture();
-    delete data.entries[0];
-    data.entries[5] = entry(5, '<npc name="Lena">Not a summary</npc>', { comment: summaryComment('Lena') });
-    const scan = analyze(data, 0);
-    assert.equal(scan.invalid.length, 1);
-    assert.equal(scan.invalid[0].entry.uid, 5);
-    assert.equal(summaryEvidence(scan.groups.find(candidate => candidate.name === 'Lena')).state, undefined);
+test('outer profile content is ignored even with an exact summary comment', () => {
+    for (const content of ['<npc name="Lena">Not a summary</npc>',
+        '<npc>Not a summary</npc>', '<npc name="Lena"></npc>', '<npc></npc>']) {
+        const data = fixture();
+        data.entries[5] = entry(5, content, { comment: summaryComment('Lena') });
+        const scan = analyze(data, 0), g = scan.groups.find(candidate => candidate.name === 'Lena');
+        assert.equal(scan.invalid.length, 0);
+        assert.equal(g.summaries.length, 0);
+        assert.ok(!g.assessmentInputs.some(item => item.uid === 5));
+        assert.ok(summaryEvidence(g).state);
+    }
 });
-test('summary evidence includes every active section and excludes disabled or unrelated data', () => {
+test('self-closing or ambiguous profile markup with a summary comment fails closed', () => {
+    for (const content of ['<npc/>', '<npc />', '<npc><!-- ambiguous --></npc>']) {
+        const data = fixture();
+        data.entries[5] = entry(5, content, { comment: summaryComment('Lena') });
+        const scan = analyze(data, 0);
+        assert.equal(scan.invalid.length, 1);
+        assert.equal(scan.invalid[0].entry.uid, 5);
+    }
+});
+test('summary evidence includes every active update section and excludes Cast profiles, disabled or unrelated data', () => {
     const built = summaryEvidence(group(fixture()));
     assert.ok(built.state, built.reason);
-    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.equal(Object.hasOwn(built.state, 'profile'), false);
+    assert.deepEqual(built.state.coverageIds, ['update:1', 'update:2']);
     assert.deepEqual(built.state.updates.map(update => update.uid), [1, 2]);
     assert.equal(built.state.output.timestamp, stamp(2));
     assert.match(JSON.stringify(built.state), /Keep this qualification/);
-    assert.doesNotMatch(JSON.stringify(built.state), /secret|Other/);
+    assert.doesNotMatch(JSON.stringify(built.state), /secret|Other|Original profile/);
     assert.equal(summaryEvidence(group(fixture()), 10).reason, 'Summary evidence exceeds the configured input limit');
     assert.equal(summaryEvidence({ ...group(fixture()), name: 'Lena\nOther' }).reason, 'Ambiguous summary identity');
 });
@@ -140,7 +153,7 @@ test('carry-raw content boundaries keep complete evidence, coverage and scan coh
     assert.equal(flagged.unparsed, true);
     assert.ok(flagged.issues.some(issue => issue.code === 'ambiguous-multiline'
         && issue.category === 'content-boundary' && issue.summaryDisposition === 'carry-raw'));
-    assert.deepEqual(built.state.coverageIds, ['profile', 'update:1', 'update:2']);
+    assert.deepEqual(built.state.coverageIds, ['update:1', 'update:2']);
     assert.equal(summaryScanProblem(scan), '');
     const value = proposal(built.state);
     assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(value), built.state));
@@ -323,7 +336,7 @@ test('an existing summary is the baseline and late or tied updates fail closed',
     assert.ok(built.state, built.reason);
     assert.equal(built.state.previousSummary.uid, 5);
     assert.deepEqual(built.state.updates.map(update => update.uid), [6]);
-    assert.deepEqual(built.state.coverageIds, ['profile', 'summary:5', 'update:6']);
+    assert.deepEqual(built.state.coverageIds, ['summary:5', 'update:6']);
     data.entries[7] = entry(7, block('2025-07-12T10:01:30', relationships('late')));
     assert.equal(summaryEvidence(group(data)).reason, 'Update predates or ties the active summary coverage boundary');
     assert.ok(group(data).rows.some(row => row.entry.uid === 7 && row.reasons.includes('Summary coverage')));
@@ -363,7 +376,9 @@ test('generation requires strict content, complete coverage and independent vali
     assert.equal(calls.length, 2);
     assert.match(calls[0][0].content, /semantically lossless/);
     assert.match(calls[0][0].content, /standalone prose/);
-    assert.match(calls[0][0].content, /free-text profile evidence/);
+    assert.match(calls[0][0].content, /free-text update evidence/);
+    assert.doesNotMatch(calls[0][1].content, /Original profile/);
+    assert.doesNotMatch(calls[1][1].content, /Original profile/);
     assert.match(calls[0][0].content, /literal semicolons/);
     assert.match(calls[0][0].content, /equals signs/);
     assert.match(calls[1][0].content, /Independently validate/);

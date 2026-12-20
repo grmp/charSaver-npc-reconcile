@@ -68,7 +68,8 @@ test('reject invalid dates, missing names, conflicting identities, malformed con
 test('assess only relevant active data and validate complete, unrounded noul scores', async () => {
     const g = group(book(block(1),block(2),entry(3,block(3,'trust=hidden'),true),block(4,'trust=secret','Other')));
     const state = evidence(g,g.rows[0],[1]);
-    assert.doesNotMatch(JSON.stringify(state), /hidden|secret/);
+    assert.doesNotMatch(JSON.stringify(state), /hidden|secret|Original/);
+    assert.equal(Object.hasOwn(state, 'profile'), false);
     const good = await assess(config,state,null,async (_,opts) => {
         assert.doesNotMatch(opts.body,/dummy-key/);
         assert.equal(opts.redirect,'error');
@@ -114,6 +115,7 @@ test('Assessment receives each active XML block once in story order across inter
             assert.match(q.instructions,/oldest to newest/);
             assert.match(q.instructions,/candidateUid/);
             assert.match(q.instructions,/proposed_removal/);
+            assert.doesNotMatch(q.instructions,/original profile/);
         }
     }
     assert.deepEqual(requests[1].state.timeline.map(b=>b.status),['candidate','proposed_removal','candidate','retain']);
@@ -134,7 +136,7 @@ test('compatible tied story times retain raw timeline without arbitrary replacem
         block(3,'role=partner'),block(3,'background=shared')));
     assert.equal(g.tieGroups.length,1);
     assert.equal(g.tieGroups[0].status,'compatible');
-    assert.equal(EVIDENCE_VERSION,3);
+    assert.equal(EVIDENCE_VERSION,4);
     const candidate = g.rows.find(row=>row.entry.uid===1);
     assert.deepEqual(candidate.replacements.map(replacement=>replacement.to.uid),[2]);
     assert.ok(g.candidates.includes(candidate));

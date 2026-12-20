@@ -60,7 +60,6 @@ export function protectionReasons(group, row) {
     const lines = row.protections?.length ? row.protections.map(protectionText)
         : (row.reasons?.length ? row.reasons : [row.reason]).filter(Boolean)
             .map(reason => reasons[reason] || reason);
-    if (row.name && group.profiles.length !== 1) lines.push('Missing or ambiguous profile');
     const d = row.decision;
     if (!d) return lines;
     if (d.reason && !Object.hasOwn(scoreNames, d.reason) && d.reason !== 'Incomplete or invalid response') {
@@ -100,7 +99,7 @@ const protectionSummary = (row, lines) => {
 };
 
 export function classify(group, row) {
-    if (row.reason || row.evidenceComplete === false || group.profiles.length !== 1) return 'protected';
+    if (row.reason || row.evidenceComplete === false) return 'protected';
     if (!row.decision) return 'pending';
     return eligible(row) ? 'ready' : 'protected';
 }
@@ -139,11 +138,11 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
     summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '' }) {
     const groups = [...scan.groups];
-    if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, profiles:[], blocks:[] });
+    if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, blocks:[] });
     const entries = groups.flatMap(group => group.rows.map(row => ({group, row, state:classify(group,row)})));
     const ready = entries.filter(e => e.state === 'ready');
     const pending = entries.filter(e => e.state === 'pending');
-    const canAssess = groups.some(g => g.profiles.length === 1 && g.candidates?.length);
+    const canAssess = groups.some(g => g.candidates?.length);
     const checks = [];
     let filter = 'all';
     const guidance = writeBlocked || (!writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.'
@@ -155,7 +154,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     if (summaryEnabled) {
         const section = el(main, 'section', '', 'nr-summary-section');
         el(section, 'h3', 'Summary compaction');
-        el(section, 'p', 'Merge the profile, any active summary and every active regular update. Generation and validation require two paid requests per NPC; writes need separate confirmation.', 'nr-help');
+        el(section, 'p', 'Merge any active summary and every active regular update. Generation and validation require two paid requests per NPC; writes need separate confirmation.', 'nr-help');
         const identityProblem = summaryIdentityProblem(scan);
         if (identityProblem) el(section, 'div', identityProblem, 'nr-reason');
         for (const group of scan.groups) {

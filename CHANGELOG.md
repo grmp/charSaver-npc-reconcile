@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restrict scan, assessment and summary evidence to classified update and summary entries; ignore non-update Cast profiles and comment/tag lookalikes while keeping every opening update envelope visible and fail-closed, remove profile gates and packet fields, version the changed evidence contract, and preserve assessment reuse and candidate notifications across ignored-only edits.
 - Add explicitly confirmed summary-only overrides for activation template conflicts and malformed relationship blocks, with combined selection, sanitized journal metadata and Apply-time revalidation; source content, source activation and all other protections remain unchanged.
 - Scope the closing evidence scan after successful summary Apply to the applied NPC plus book-wide identity and host gates; other exit paths retain the full-book scan.
 - Merge activation keys across active sources and take role from the previous summary or newest update, materialize null key/role defaults before Apply, keep latest-tie role conflicts manual and add NPC/block context to lock messages.

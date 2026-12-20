@@ -13,9 +13,9 @@ export function chatScanDecision(chat, previous, interval) {
     return { count, due: count - previous >= interval, reset: false };
 }
 
-// Automatic scans reuse assessment results while a group's profile and update entries stay unchanged.
+// Automatic scans reuse assessment results while a group's update entries stay unchanged.
 export const assessmentMark = async group => ({
-    mark: await hash([ANALYSIS_VERSION, EVIDENCE_VERSION, group.profiles,
+    mark: await hash([ANALYSIS_VERSION, EVIDENCE_VERSION,
         group.rows.map(r => r.entry), (group.summaries || []).map(r => r.entry),
         group.rows.map(r => ({ uid: r.entry.uid, replacements: r.replacements, protections: r.protections })),
         group.issues || [], group.assessmentInputs || [], group.current || []]),
@@ -112,7 +112,7 @@ export async function restorable(batch, data, history) {
 async function preflight(rows, data, recent) {
     const selectedIds = ids(rows);
     ensure(rows.length && new Set(selectedIds).size === selectedIds.length, 'Invalid selection.');
-    ensure(rows.every(row => eligible(row) && row.decision?.evidenceMark), 'Assessment or profile missing.');
+    ensure(rows.every(row => eligible(row) && row.decision?.evidenceMark), 'Assessment evidence missing.');
     ensure(rows.every(row => (row.replacements || []).every(replacement =>
         !selectedIds.includes(replacement.to.uid))), 'Replacement witness is also selected.');
     const groups = analyze(data, recent).groups, seen = new Set();
@@ -120,13 +120,12 @@ async function preflight(rows, data, recent) {
         const selected = rows.filter(row => row.name === group.name);
         if (!selected.length) continue;
         for (const row of selected) seen.add(row.entry.uid);
-        ensure(group.profiles.length === 1, 'Assessment or profile missing.');
         const removalIds = ids(selected);
         ensure(!needsAssessment(selected), 'Assess the exact selection first.');
         for (const row of selected) {
             const current = group.rows.find(candidate => candidate.entry.uid === row.entry.uid);
             ensure(current && !current.reason && group.candidates.some(candidate =>
-                candidate.entry.uid === row.entry.uid), 'Assessment or profile missing.');
+                candidate.entry.uid === row.entry.uid), 'Assessment evidence missing.');
             const state = evidence(group, current, removalIds);
             ensure(state && await hash(state) === row.decision.evidenceMark,
                 'Assessment evidence changed. Assess the exact selection again.');
@@ -134,7 +133,7 @@ async function preflight(rows, data, recent) {
                 'Replacement witness is also selected.');
         }
     }
-    ensure(seen.size === rows.length, 'Assessment or profile missing.');
+    ensure(seen.size === rows.length, 'Assessment evidence missing.');
 }
 
 export async function apply({ batch, items, rows, undo = false, data, recent, io }) {

@@ -111,9 +111,68 @@ test('older retained fatal parser issues do not automatically protect independen
 });
 
 test('protection reasons retain a fallback when structured lists are empty', () => {
-    assert.deepEqual(protectionReasons({ profiles: [{}] }, {
+    assert.deepEqual(protectionReasons({}, {
         reason: 'Synthetic issue', reasons: [], protections: [],
     }), ['Synthetic issue']);
+});
+
+test('only update entries contribute scan, assessment and cache evidence', async () => {
+    const data = book(
+        block(1, '- Relationships=\n  - Marcus= trust=low'),
+        block(2, '- Relationships=\n  - Marcus= trust=high'),
+    );
+    data.entries[0] = entry(0, '<npc name="Synthetic">CAST_PROFILE_MUST_NOT_LEAK</npc>', { comment: 'Cast' });
+    data.entries[8] = entry(8, '<npc name="Synthetic">SECOND_CAST_MUST_NOT_LEAK</npc>', { comment: 'Cast' });
+    data.entries[9] = entry(9, 'UNRELATED_CAST_MUST_NOT_LEAK', { comment: 'Cast' });
+    data.entries[10] = entry(10, '<npc name="Synthetic">SUMMARY_CAST_MUST_NOT_LEAK</npc>',
+        { comment: 'Update Synthetic Summary' });
+    data.entries[11] = entry(11,
+        '<npc name="Synthetic">CLOSING_CAST_MUST_NOT_LEAK</npc_update></npc>', { comment: 'Cast' });
+    data.entries[12] = entry(12, 'LEGACY_COMMENT_MUST_NOT_LEAK', { comment: 'Update for Synthetic' });
+    data.entries[13] = entry(13, '<npc>NO_ATTR_CAST_MUST_NOT_LEAK</npc>',
+        { comment: 'Update Synthetic Summary' });
+    data.entries[14] = entry(14, '<npc name="Synthetic"></npc>',
+        { comment: 'Update Synthetic Summary' });
+    data.entries[15] = entry(15,
+        '<npc name="Synthetic">OUTER<npc name="Inner">NESTED_NPC_MUST_NOT_LEAK</npc></npc>',
+        { comment: 'Update Synthetic Summary' });
+    const scan = analyze(data, 0), g = group(data);
+    assert.equal(scan.invalid.length, 0);
+    assert.equal(g.problem, '');
+    assert.equal(Object.hasOwn(g, 'profiles'), false);
+    assert.deepEqual(g.assessmentInputs.map(item => item.uid).sort(), [1, 2]);
+    const packet = evidence(g, row(g, 1), [1]);
+    assert.ok(packet);
+    assert.equal(Object.hasOwn(packet, 'profile'), false);
+    assert.doesNotMatch(JSON.stringify(packet), /MUST_NOT_LEAK/);
+    const mark = (await assessmentMark(g)).mark;
+    data.entries[0].content = '<npc name="Synthetic">CHANGED_CAST_MUST_NOT_LEAK</npc>';
+    data.entries[8].comment = 'Changed Cast';
+    data.entries[9].content = 'CHANGED_UNRELATED_MUST_NOT_LEAK';
+    data.entries[10].content = '<npc name="Synthetic">CHANGED_NESTED_MUST_NOT_LEAK</npc>';
+    data.entries[11].comment = 'Update for Synthetic';
+    data.entries[12].comment = 'Update #12 for Synthetic';
+    const changed = group(data);
+    assert.equal((await assessmentMark(changed)).mark, mark);
+});
+
+test('genuine update envelopes in malformed or mixed entries remain fatal', () => {
+    for (const content of [
+        '<npc_update>\n- Relationships=\n</npc_update>',
+        block(1).replace('<npc_update ', '<NPC_UPDATE '),
+        '<npc name="Synthetic">NESTED_UPDATE' + block(3) + '</npc>',
+        '<npc>NO_ATTR_NESTED_UPDATE' + block(3) + '</npc>',
+        '<npc name="A">A</npc>\n' + block(3) + '\n<npc name="B">B</npc>',
+        '<npc><!-- <npc> --></npc>\n' + block(3) + '\n<npc><!-- </npc> -->B</npc>',
+        '<npc><![CDATA[</npc>]]></npc>\n' + block(3),
+    ]) {
+        const data = book(block(1), block(2));
+        data.entries[9] = entry(9, content, { comment: 'Cast' });
+        const scan = analyze(data, 0);
+        assert.equal(scan.invalid.length, 1);
+        assert.equal(scan.invalid[0].entry.uid, 9);
+        assert.match(group(data).problem, /Unresolved update identity/);
+    }
 });
 
 test('newer or own parser issues protect dependent entries and block assessment', () => {
@@ -321,7 +380,7 @@ test('compatible timestamp ties preserve raw references and allow disjoint witne
     const third = block(2, '- Relationships=\n  - Alex= role=partner').replace('10:02', '10:02:00');
     const g = group(book(first, second, third));
     const expectedTime = Date.parse('2025-01-01T10:02Z');
-    assert.equal(ANALYSIS_VERSION, '5.4');
+    assert.equal(ANALYSIS_VERSION, '6.4');
     assert.equal(g.problem, '');
     assert.equal(g.assessmentProblem, '');
     assert.deepEqual(g.summaryBlockers, []);
