@@ -68,8 +68,10 @@ The first request returns strict JSON containing the proposed standard `npc_upda
 
 ### When a summary is blocked
 
-**Check the sources** lists the model's questions separately. An unresolved story disagreement can remain open in the summary. Conflicting values for the same property at the same time require explicit evidence. Compare those values before paying for generation or during review.
+**Check the sources** lists the model's questions separately. An unresolved story disagreement can remain open in the summary. Conflicting values for the same property at the same time require explicit evidence or a manual choice.
 
+- **Choose winning updates** lets you select one update ID per counterpart, property and timestamp before generation or during revision. Each option shows the source value. **No manual choice** leaves the conflict to the existing evidence checks. An ID that supplies multiple different values for the same conflict cannot resolve it.
+- A winner applies only to this summary and this point in time. Later updates still apply. The model receives every source, including unrelated facts in losing updates. The extension verifies the exact selected value locally when no later parsed value exists. Independent validation and final approval remain mandatory. Review the winning IDs before confirming. The original source text, activation settings and ordinary assessment rules stay unchanged.
 - **Find and highlight a source** lets you search original entries by number, date or wording. Highlight a clarifying entry to draw attention to it. This does not select a winning value or remove any evidence.
 - **Recheck and revise** requests a revision and, if it passes local checks, independent validation (up to two paid requests). Both receive the questions and source references.
 - **Skip this NPC** discards the draft with no request or write. If the evidence is insufficient, scan again after a later update explicitly clarifies the conflict.

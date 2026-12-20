@@ -3,7 +3,7 @@ import { analyze, canonical, estimate, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
-import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit } from './summary.js';
+import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
@@ -610,11 +610,12 @@ function start() {
                 + ' entries ready for confirmation.';
             if (!selected.size) notice = 'Automatic assessment checks finished. No selected entries passed.';
         }
-        async function compact(group, activationOverride = null, rawOverrides = []) {
+        const winnerNotice = state => state.winners?.length ? '\nWinning updates for this summary only\n' + winnerText(state) : '';
+        async function compact(group, activationOverride = null, rawOverrides = [], winners = []) {
             ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
                 'Resolve the unresolved summary batch in History before generating another summary.');
             group = summaryGroup(analyze(task.data, settings.recent), group.name);
-            const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides);
+            const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides, winners);
             ensure(!built.reason, built.reason || 'Summary evidence unavailable');
             ensure(summaryConfigured(), 'Set up a summary connection profile first.');
             const template = activationTemplate(group, built.state, activationOverride);
@@ -638,7 +639,7 @@ function start() {
                     + ' output tokens. Consider increasing Summary max output tokens before starting.'
                 : '';
             if (!confirm('Generate and independently validate a summary for ' + group.name + ' with up to '
-                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.' + budgetWarning)) return;
+                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.' + winnerNotice(built.state) + budgetWarning)) return;
             await runDraft({ group, state: built.state, template, rawOverrides: approvedRaw, maxTokens: settings.summaryTokens });
         }
         async function runDraft(context) {
@@ -707,7 +708,7 @@ function start() {
                 : 'Activation settings are copied from UID ' + template.uid + '.';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
                 + activationText + ' Estimated new summary size ~'
-                + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText;
+                + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
                 + '\nConfirm no other session or editor is writing this book.')) return false;
             progress.hidden = false;
@@ -719,7 +720,7 @@ function start() {
                 await task.check();
                 const currentScan = analyze(task.data, settings.recent);
                 const current = summaryGroup(currentScan, group.name);
-                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides);
+                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides, state.winners);
                 ensure(!rebuilt.reason, rebuilt.reason || 'Summary evidence unavailable');
                 ensure(canonical(rebuilt.rawOverrides ?? []) === canonical(rawOverrides),
                     'Summary raw override changed. Generate and approve again.');
@@ -788,16 +789,24 @@ function start() {
                         : revise
                         ? 'Send the draft, issues and original NPC evidence for revision and independent validation? Up to 2 paid requests.'
                         : 'Send the existing draft and original NPC evidence for validation only? 1 paid request.';
+                    const rebuilt = summaryEvidence(pendingDraft.group, settings.summaryInputLimit,
+                        pendingDraft.rawOverrides, choice.winners);
+                    if (rebuilt.reason) {
+                        pendingDraft.failure = rebuilt.reason;
+                        continue;
+                    }
+                    if (!revise) ensure(canonical(rebuilt.state) === canonical(pendingDraft.state),
+                        'Changed winners require a revised draft.');
                     pendingDraft.maxTokens = maxTokens;
-                    if (!confirm(question + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
+                    if (!confirm(question + winnerNotice(rebuilt.state) + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
                     ensure(!unresolvedSummaryBatches(log.history, scope.book).length, 'Resolve the unresolved summary batch first.');
                     await task.check();
-                    await runDraft({ ...pendingDraft, maxTokens });
+                    await runDraft({ ...pendingDraft, state: rebuilt.state, maxTokens });
                     continue;
                 }
                 if (choice?.type === 'summary') {
                     try {
-                        await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
+                        await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? [], choice.winners);
                     } catch (error) {
                         if (!error.summaryGeneration) throw error;
                         proposal = null;

@@ -1,6 +1,6 @@
 import { estimate } from './analysis.js';
 import { scoreFailures } from './decision.js';
-import { DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence } from './summary.js';
+import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 
@@ -190,9 +190,10 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 + (previous ? ' · Includes existing summary' : ''), 'nr-help');
             const rawTargets = malformedRawTargets(group);
             const action = button(row, previous ? 'Update summary' : 'Create summary',
-                () => choose({ type: 'summary', group, activationOverride: selectedActivation(), rawOverrides: selectedRaw() }), 'nr-primary');
+                () => choose({ type: 'summary', group, activationOverride: selectedActivation(), rawOverrides: selectedRaw(), winners }), 'nr-primary');
             action.hidden = !group.rows.length || !summaryConfigured;
-            showConflicts(row, built.state);
+            const winners = [];
+            showConflicts(row, built.state ?? group, winners, false, () => refreshOverrides());
             const overrideReason = el(row, 'div', '', 'nr-reason');
             const options = el(row, 'details', '', 'nr-options');
             options.hidden = !group.rows.length;
@@ -215,7 +216,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             }));
             const refreshOverrides = () => {
                 const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
-                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides);
+                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides, winners);
                 let previewReason = identityProblem || preview.reason || '';
                 if (!previewReason) {
                     try { activationTemplate(group, preview.state, activationOverride); }
@@ -405,22 +406,53 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     show(ready.length ? 'ready' : pending.length ? 'pending' : 'all');
 }
 
-function showConflicts(parent, state) {
-    const ties = state?.tieGroups?.filter(tie => tie.conflicts.length) || [];
+let conflictSequence = 0;
+function showConflicts(parent, state, winners, expanded, changed = () => {}) {
+    const ties = state.tieGroups?.filter(tie => tie.conflicts.length) || [];
     if (!ties.length) return;
     const details = el(parent, 'details', '', 'nr-conflicts');
-    el(details, 'summary', 'Compare conflicting updates at the same time');
-    el(details, 'p', 'Only explicit evidence can resolve these differences. Entry order does not decide which value is current.', 'nr-help');
+    details.open = expanded;
+    const title = el(details, 'summary');
+    const total = ties.reduce((count, tie) => count + tie.conflicts.length, 0);
+    const refresh = () => {
+        title.textContent = 'Choose winning updates · ' + winners.length + ' of ' + total + ' selected';
+    };
+    refresh();
+    el(details, 'p', 'Each choice applies only to this field at this time. Other facts and later updates still count.', 'nr-help');
     for (const tie of ties) {
         for (const conflict of tie.conflicts) {
-            el(details, 'strong', conflict.counterpart + ' · ' + conflict.property + ' · ' + tie.members[0].timestamp.replace('T', ' '));
-            for (const item of conflict.values) el(details, 'div', 'Update ' + item.uid + ' — ' + item.value);
+            const { counterpart, property } = conflict;
+            const matches = item => item.tieId === tie.id && item.counterpart === counterpart && item.property === property;
+            const options = conflictOptions(conflict);
+            const field = el(details, 'fieldset');
+            el(field, 'legend', counterpart + ' · ' + property + ' · ' + tie.members[0].timestamp.replace('T', ' '));
+            if (options.length < 2) {
+                el(field, 'p', 'The same ID contains conflicting values. Review the original sources before continuing.', 'nr-help');
+                continue;
+            }
+            const name = 'nr-winner-' + ++conflictSequence;
+            for (const option of [...options, null]) {
+                const label = el(field, 'label');
+                const radio = el(label, 'input');
+                radio.type = 'radio';
+                radio.name = name;
+                radio.value = option ? String(option.uid) : '';
+                radio.checked = winners.find(matches)?.uid === option?.uid;
+                el(label, 'span', option ? 'Update ' + option.uid + ' — ' + option.value : 'No manual choice');
+                radio.onchange = () => {
+                    if (!radio.checked) return;
+                    const index = winners.findIndex(matches);
+                    if (index >= 0) winners.splice(index, 1);
+                    if (option) winners.push({ tieId: tie.id, counterpart, property, uid: option.uid });
+                    refresh();
+                    changed();
+                };
+            }
         }
     }
 }
 
 function reviewSources(parent, state, retry) {
-    showConflicts(parent, state);
     const panel = el(parent, 'details');
     el(panel, 'summary', 'Find and highlight a source');
     el(panel, 'p', 'Highlight an entry if it clarifies a question. The model still checks all sources. Highlighting cannot override a conflict.', 'nr-help');
@@ -477,14 +509,16 @@ export function renderSummaryRetry({ main, footer, label, group, state, retry, m
     label.textContent = 'Nothing has changed. This draft is available only while you keep this review open.';
     el(main, 'h3', group.name + (clarify ? ' · Check the sources' : revise ? ' · Draft needs revision' : ' · Validation interrupted'));
     if (failure) el(main, 'p', failure, 'nr-persistent-notice');
-    if (retry.stillUnclear) el(main, 'p', 'The revision still has open questions. Skip this NPC to avoid another charge unless you found evidence that clarifies the conflict.', 'nr-persistent-notice');
+    if (retry.stillUnclear) el(main, 'p', 'The revision still has open questions. Skip this NPC to avoid another charge unless you can resolve the conflict.', 'nr-persistent-notice');
     el(main, 'p', clarify
-        ? 'If the story leaves a question open, the model can preserve both perspectives. If two values conflict, look for an update that explicitly settles the difference.'
+        ? 'If the story leaves a question open, the model can preserve both perspectives. For conflicting values at the same time, choose the winning update below or look for a clarifying source.'
         : revise
         ? 'The draft did not pass review. The model can use these findings and the original updates to revise it, then check it again.'
         : 'The draft passed local checks. Retry the model check without generating another draft.', 'nr-help');
     const findings = el(main, 'ul', '', 'nr-findings');
     for (const issue of retry.issues) el(findings, 'li', issue);
+    const winners = [...(state.winners || [])];
+    if (revise) showConflicts(main, state, winners, true);
     if (clarify) {
         reviewSources(main, state, retry);
         if (!retry.stillUnclear) el(main, 'p', 'If the sources cannot settle a conflict, skip this NPC. All entries stay active. Scan again when a later update clarifies it.', 'nr-help');
@@ -507,7 +541,7 @@ export function renderSummaryRetry({ main, footer, label, group, state, retry, m
     const actions = el(footer, 'div', '', 'nr-actions');
     button(actions, clarify ? 'Skip this NPC' : 'Discard draft', () => choose('discardDraft'), retry.stillUnclear ? 'nr-primary' : '');
     const retryButton = button(actions, clarify ? 'Recheck and revise' : revise ? 'Revise and validate' : 'Retry validation',
-        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value) }), retry.stillUnclear ? '' : 'nr-primary');
+        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value), winners }), retry.stillUnclear ? '' : 'nr-primary');
     limit.oninput = () => {
         const value = Number(limit.value);
         retryButton.disabled = !Number.isSafeInteger(value) || value < 1 || value > 128000;
@@ -518,6 +552,7 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
     main.replaceChildren();
     footer.replaceChildren();
     el(main, 'h3', group.name + ' · Validated summary');
+    if (state.winners?.length) el(main, 'div', 'Winning updates\n' + winnerText(state), 'nr-persistent-notice');
     const pair = el(main, 'div', '', 'nr-pair nr-summary-diff');
     const previous = el(pair, 'div');
     el(previous, 'small', 'Previous summary');

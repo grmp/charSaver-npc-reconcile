@@ -116,6 +116,15 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             }
             requests.push(messages);
             requestOptions.push(options);
+            if (generationMode === 'winners') {
+                const { state, task } = JSON.parse(messages[1].content);
+                if (task === 'validate_summary') return { content: '{"valid":true,"issues":[]}' };
+                return { content: JSON.stringify({
+                    content: block(2),
+                    warnings: task === 'generate_summary' ? ['Synthetic question'] : [],
+                    coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })),
+                }) };
+            }
             if (generationMode === 'uncertainty' && requests.length === 2) {
                 const { draft, reviewQuestions } = JSON.parse(messages[1].content);
                 assert.deepEqual(reviewQuestions.highlighted, ['update:2']);
@@ -349,6 +358,40 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.ok(confirmations.some(text => text.includes('revision and independent validation')));
     find('Close / cancel').onclick();
     await recoveryRun;
+    requests.length = 0;
+    generationMode = 'winners';
+    data.entries[4].disable = true;
+    data.entries[1].content = block(2).replace('trust=2', 'trust=1');
+    const winnerRun = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    find('NPC summaries').onclick();
+    await until(() => find('Create summary'));
+    const radio = uid => modal().tree.find(element => element.type === 'radio' && element.value === uid);
+    assert.equal(radio('').checked, true);
+    assert.equal(radio('1').checked, false);
+    radio('1').checked = true;
+    radio('1').onchange();
+    assert.equal(requests.length, 0);
+    find('Create summary').onclick();
+    await until(() => find('Recheck and revise'));
+    assert.equal(radio('1').checked, true);
+    radio('2').checked = true;
+    radio('2').onchange();
+    find('Recheck and revise').onclick();
+    await until(() => find('Apply summary'));
+    assert.deepEqual(requests.map(messages => JSON.parse(messages[1].content).state.winners[0].uid), [1, 2, 2]);
+    assert.ok(confirmations.some(text => text.includes('Winning updates') && text.includes('Update 2 (2)')));
+    assert.ok(modal().tree.some(node => node.textContent.includes('Winning updates') && node.textContent.includes('Update 2 (2)')));
+    assert.equal(writes.length, uncertainWrites);
+    find('Apply summary').onclick();
+    await until(() => find('Update summary'));
+    assert.ok(confirmations.at(-1).includes('Update 2 (2)'));
+    assert.equal(data.entries[1].disable, true);
+    assert.equal(data.entries[2].disable, true);
+    assert.equal(data.entries[4].disable, true);
+    assert.equal(data.entries[1].content, block(2).replace('trust=2', 'trust=1'));
+    find('Close / cancel').onclick();
+    await winnerRun;
     generationMode = 'valid';
     delete globalThis.__summaryService;
 });

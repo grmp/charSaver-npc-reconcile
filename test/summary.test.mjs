@@ -907,3 +907,43 @@ test('uncertainty remains blocking and the independent validator sees all review
         && error.retry.reviewQuestions.questions.length === 2);
     assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
 });
+
+test('manual winners are scoped to a tied field, preserve evidence and reject an incorrect draft', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low; role=friend\n- Beliefs= Keep one');
+    data.entries[2].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=high; role=partner\n- Beliefs= Keep two');
+    data.entries[5] = entry(5, block(stamp(1), relationships('medium')));
+    const g = group(data);
+    const original = summaryEvidence(g).state;
+    const choice = { tieId: original.tieGroups[0].id, counterpart: 'Marcus', property: 'trust', uid: 5 };
+    const choices = [choice, { ...choice, property: 'role', uid: 1 }];
+    const { state } = summaryEvidence(g, undefined, [], choices);
+    assert.deepEqual(state.winners.map(w => [w.property, w.uid, w.value, w.later]),
+        [['role', 1, 'friend', false], ['trust', 5, 'medium', false]]);
+    assert.deepEqual(state.updates, original.updates);
+    assert.deepEqual(state.coverageIds, original.coverageIds);
+    assert.deepEqual(summaryEvidence(g).state, original);
+    assert.deepEqual(summaryEvidence(g, undefined, [], state.winners).state, state);
+    assert.throws(() => parseSummaryProposal(JSON.stringify(proposal(state)), state), /selected value/);
+    const valid = proposal(state);
+    valid.content = block(stamp(1), '- Relationships=\n  - Marcus= trust=medium; role=friend\n- Beliefs= Keep both');
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(valid), state));
+    for (const invalid of [[choice, choice], [{ ...choice, uid: 3 }], [{ ...choice, uid: '5' }],
+        [{ ...choice, property: 'missing' }], [{ ...choice, tieId: 'stale' }]]) {
+        assert.match(summaryEvidence(g, undefined, [], invalid).reason, /winning update/);
+    }
+    data.entries[6] = entry(6, block(stamp(2), '- Relationships=\n  - Marcus= trust=changed'));
+    const later = summaryEvidence(group(data), undefined, [], choices).state;
+    assert.deepEqual(later.winners.map(w => w.later), [false, true]);
+    valid.coverage = proposal(later).coverage;
+    valid.content = block(stamp(2), '- Relationships=\n  - Marcus= trust=changed; role=friend');
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(valid), later));
+});
+
+test('one UID with two conflicting values cannot resolve its own tie', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('low')) + '\n' + block(stamp(1), relationships('high'));
+    const g = group(data);
+    const choice = { tieId: g.tieGroups[0].id, counterpart: 'Marcus', property: 'trust', uid: 1 };
+    assert.match(summaryEvidence(g, undefined, [], [choice]).reason, /winning update/);
+});

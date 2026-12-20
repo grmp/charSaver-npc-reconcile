@@ -184,7 +184,7 @@ export async function applySummary({ batch, name, state, content, template, data
     ensure(await hash(state) === batch.evidenceMark && await hash(content) === batch.contentHash
         && await hash(activationValues(template.entry)) === batch.templateHash,
     'Summary evidence or activation template changed. Generate and approve again.');
-    validateSummaryContent(content, state.output);
+    validateSummaryContent(content, state.output, state.winners);
     let expected = structuredClone(data);
     for (const item of batch.items)
         ensure(item.operation === 'disable' && item.status === 'pending' && expected.entries[item.uid]?.disable === false
