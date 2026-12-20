@@ -116,6 +116,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             }
             requests.push(messages);
             requestOptions.push(options);
+            if (generationMode === 'uncertainty' && requests.length === 2) {
+                const { draft, reviewQuestions } = JSON.parse(messages[1].content);
+                assert.deepEqual(reviewQuestions.highlighted, ['update:2']);
+                return { content: draft };
+            }
             if (generationMode === 'recovery') {
                 if (requests.length === 2) return { content: '{"valid":' };
                 if (requests.length === 3) return { content: JSON.stringify({ valid: false, issues: ['Missing synthetic detail'] }) };
@@ -284,14 +289,30 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     find('NPC summaries').onclick();
     await until(() => find('Create summary') && !find('Create summary').disabled);
     find('Create summary').onclick();
-    await until(() => modal()?.tree.some(element => element.className === 'nr-reason nr-persistent-notice'
-        && element.textContent.includes('Summary generation reported uncertainty: Synthetic uncertainty')));
+    await until(() => find('Recheck and revise'));
+    assert.ok(find('Synthetic uncertainty'));
     assert.equal(requests.length, 1);
     assert.equal(writes.length, uncertainWrites);
     assert.equal(find('Apply summary'), undefined);
-    assert.ok(find('Create summary') && !find('Create summary').disabled);
+    assert.equal(find('Create summary'), undefined);
     assert.ok(input.disabled && form.inert && modal());
-    assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic uncertainty thinking')));
+    const search = modal().tree.find(node => node.type === 'search');
+    search.value = 'Update 2';
+    search.oninput();
+    assert.ok(find('1 matching · 0 highlighted'));
+    const highlight = modal().tree.find(node => node.attributes['aria-label'] === 'Highlight Update 2');
+    highlight.checked = true;
+    highlight.onchange();
+    assert.ok(find('1 matching · 1 highlighted'));
+    find('Recheck and revise').onclick();
+    await until(() => requests.length === 2 && find('Skip this NPC') && !modal().tree.find(n => n.tag === 'main').inert);
+    assert.equal(find('Apply summary'), undefined);
+    assert.equal(writes.length, uncertainWrites);
+    assert.ok(find('Skip this NPC').className.includes('nr-primary'));
+    find('Skip this NPC').onclick();
+    await until(() => find('Create summary'));
+    assert.equal(requests.length, 2);
+    assert.equal(writes.length, uncertainWrites);
     assert.deepEqual(warnings, []);
     find('Close / cancel').onclick();
     await uncertainRun;

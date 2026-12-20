@@ -192,6 +192,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             const action = button(row, previous ? 'Update summary' : 'Create summary',
                 () => choose({ type: 'summary', group, activationOverride: selectedActivation(), rawOverrides: selectedRaw() }), 'nr-primary');
             action.hidden = !group.rows.length || !summaryConfigured;
+            showConflicts(row, built.state);
             const overrideReason = el(row, 'div', '', 'nr-reason');
             const options = el(row, 'details', '', 'nr-options');
             options.hidden = !group.rows.length;
@@ -404,34 +405,109 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     show(ready.length ? 'ready' : pending.length ? 'pending' : 'all');
 }
 
-export function renderSummaryRetry({ main, footer, label, group, retry, maxTokens, failure, choose }) {
-    const revise = retry.action === 'revise';
+function showConflicts(parent, state) {
+    const ties = state?.tieGroups?.filter(tie => tie.conflicts.length) || [];
+    if (!ties.length) return;
+    const details = el(parent, 'details', '', 'nr-conflicts');
+    el(details, 'summary', 'Compare conflicting updates at the same time');
+    el(details, 'p', 'Only explicit evidence can resolve these differences. Entry order does not decide which value is current.', 'nr-help');
+    for (const tie of ties) {
+        for (const conflict of tie.conflicts) {
+            el(details, 'strong', conflict.counterpart + ' · ' + conflict.property + ' · ' + tie.members[0].timestamp.replace('T', ' '));
+            for (const item of conflict.values) el(details, 'div', 'Update ' + item.uid + ' — ' + item.value);
+        }
+    }
+}
+
+function reviewSources(parent, state, retry) {
+    showConflicts(parent, state);
+    const panel = el(parent, 'details');
+    el(panel, 'summary', 'Find and highlight a source');
+    el(panel, 'p', 'Highlight an entry if it clarifies a question. The model still checks all sources. Highlighting cannot override a conflict.', 'nr-help');
+    const search = el(panel, 'input', '', 'text_pole');
+    search.type = 'search';
+    search.placeholder = 'Search by word, date or entry number';
+    search.setAttribute('aria-label', search.placeholder);
+    const sources = new Map();
+    if (state.previousSummary) sources.set('summary:' + state.previousSummary.uid, [state.previousSummary]);
+    for (const update of state.updates) {
+        const id = 'update:' + update.uid;
+        if (!sources.has(id)) sources.set(id, []);
+        sources.get(id).push(update);
+    }
+    const selected = new Set(retry.reviewQuestions.highlighted);
+    const count = el(panel, 'p', '', 'nr-help');
+    const list = el(panel, 'div', '', 'nr-source-list');
+    const rows = [];
+    for (const [id, blocks] of sources) {
+        const row = el(list, 'div', '', 'nr-source');
+        const title = id.replace('update:', 'Update ').replace('summary:', 'Summary ');
+        const box = el(row, 'input');
+        box.type = 'checkbox';
+        box.setAttribute('aria-label', 'Highlight ' + title);
+        box.checked = selected.has(id);
+        const details = el(row, 'details');
+        const content = blocks.map(block => block.content).join('\n\n');
+        el(details, 'summary', title + ' · ' + blocks[0].timestamp.replace('T', ' '));
+        el(details, 'pre', content);
+        rows.push({ row, text: (title + ' ' + content).toLowerCase() });
+        box.onchange = () => {
+            if (box.checked) selected.add(id);
+            else selected.delete(id);
+            retry.reviewQuestions.highlighted = [...selected];
+            refresh();
+        };
+    }
+    function refresh() {
+        const query = search.value.toLowerCase().trim();
+        let visible = 0;
+        for (const { row, text } of rows) {
+            row.hidden = !text.includes(query);
+            if (!row.hidden) visible++;
+        }
+        count.textContent = visible + ' matching · ' + selected.size + ' highlighted';
+    }
+    search.oninput = refresh;
+    refresh();
+}
+
+export function renderSummaryRetry({ main, footer, label, group, state, retry, maxTokens, failure, choose }) {
+    const clarify = retry.action === 'clarify';
+    const revise = retry.action !== 'validate';
     label.textContent = 'Nothing has changed. This draft is available only while you keep this review open.';
-    el(main, 'h3', group.name + (revise ? ' · Draft needs revision' : ' · Validation interrupted'));
+    el(main, 'h3', group.name + (clarify ? ' · Check the sources' : revise ? ' · Draft needs revision' : ' · Validation interrupted'));
     if (failure) el(main, 'p', failure, 'nr-persistent-notice');
-    el(main, 'p', revise
+    if (retry.stillUnclear) el(main, 'p', 'The revision still has open questions. Skip this NPC to avoid another charge unless you found evidence that clarifies the conflict.', 'nr-persistent-notice');
+    el(main, 'p', clarify
+        ? 'If the story leaves a question open, the model can preserve both perspectives. If two values conflict, look for an update that explicitly settles the difference.'
+        : revise
         ? 'The draft did not pass review. The model can use these findings and the original updates to revise it, then check it again.'
         : 'The draft passed local checks. Retry the model check without generating another draft.', 'nr-help');
     const findings = el(main, 'ul', '', 'nr-findings');
     for (const issue of retry.issues) el(findings, 'li', issue);
+    if (clarify) {
+        reviewSources(main, state, retry);
+        if (!retry.stillUnclear) el(main, 'p', 'If the sources cannot settle a conflict, skip this NPC. All entries stay active. Scan again when a later update clarifies it.', 'nr-help');
+    }
     const details = el(main, 'details');
     el(details, 'summary', 'Inspect draft');
     let preview;
     try { preview = JSON.parse(retry.draft)?.content; } catch { /* Show the incomplete response as plain text. */ }
     el(details, 'pre', typeof preview === 'string' ? preview : retry.draft);
     const field = el(main, 'label', 'Output token limit for this attempt ', 'nr-limit');
+    field.hidden = clarify;
     const limit = el(field, 'input', '', 'text_pole');
     limit.type = 'number';
     limit.min = '1';
     limit.max = '128000';
     limit.value = String(maxTokens);
-    if (retry.issues.some(issue => /JSON|token limit|token estimate|coverage is incomplete/i.test(issue)))
+    if (!clarify && retry.issues.some(issue => /JSON|token limit|token estimate|coverage is incomplete/i.test(issue)))
         el(main, 'p', 'If the response was cut off, try a higher limit supported by your model. This may increase cost.', 'nr-help');
     el(footer, 'div', revise ? 'Up to 2 paid requests' : '1 paid request', 'nr-selection');
     const actions = el(footer, 'div', '', 'nr-actions');
-    button(actions, 'Discard draft', () => choose('discardDraft'));
-    const retryButton = button(actions, revise ? 'Revise and validate' : 'Retry validation',
-        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value) }), 'nr-primary');
+    button(actions, clarify ? 'Skip this NPC' : 'Discard draft', () => choose('discardDraft'), retry.stillUnclear ? 'nr-primary' : '');
+    const retryButton = button(actions, clarify ? 'Recheck and revise' : revise ? 'Revise and validate' : 'Retry validation',
+        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value) }), retry.stillUnclear ? '' : 'nr-primary');
     limit.oninput = () => {
         const value = Number(limit.value);
         retryButton.disabled = !Number.isSafeInteger(value) || value < 1 || value > 128000;

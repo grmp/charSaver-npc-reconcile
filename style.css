@@ -130,6 +130,12 @@
     padding:9px; margin:6px 0; border:1px solid var(--line); border-radius:8px; background:var(--tile);
 }
 #npc-reconcile-task .nr-summary-row details { grid-column:1 / -1; }
+#npc-reconcile-task .nr-conflicts > summary { color:var(--amber); }
+#npc-reconcile-task .nr-conflicts strong { display:block; margin-top:8px; }
+#npc-reconcile-task .nr-source-list { max-height:35dvh; overflow:auto; }
+#npc-reconcile-task .nr-source { display:grid; grid-template-columns:30px minmax(0,1fr); align-items:start; }
+#npc-reconcile-task .nr-source input { margin-top:11px; }
+#npc-reconcile-task input[type=search] { box-sizing:border-box; width:100%; padding:8px; color:var(--ink); background:var(--well); }
 #npc-reconcile-task .nr-findings { padding:0; list-style:none; }
 #npc-reconcile-task .nr-findings li { margin:8px 0; padding:10px; background:var(--tile); border-left:3px solid var(--amber); }
 #npc-reconcile-task .nr-limit { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }

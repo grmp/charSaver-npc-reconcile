@@ -782,8 +782,10 @@ function start() {
                     const { maxTokens } = choice;
                     ensure(Number.isSafeInteger(maxTokens) && maxTokens > 0 && maxTokens <= 128000,
                         'Invalid output limit');
-                    const revise = pendingDraft.retry.action === 'revise';
-                    const question = revise
+                    const revise = pendingDraft.retry.action !== 'validate';
+                    const question = pendingDraft.retry.action === 'clarify'
+                        ? 'Send the draft, questions, highlighted references and all original NPC evidence for revision and independent validation? Up to 2 paid requests. Unresolved conflicts still block Apply.'
+                        : revise
                         ? 'Send the draft, issues and original NPC evidence for revision and independent validation? Up to 2 paid requests.'
                         : 'Send the existing draft and original NPC evidence for validation only? 1 paid request.';
                     pendingDraft.maxTokens = maxTokens;

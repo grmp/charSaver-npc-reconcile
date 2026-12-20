@@ -68,6 +68,12 @@ The first request returns strict JSON containing the proposed standard `npc_upda
 
 ### When a summary is blocked
 
+**Check the sources** lists the model's questions separately. An unresolved story disagreement can remain open in the summary. Conflicting values for the same property at the same time require explicit evidence. Compare those values before paying for generation or during review.
+
+- **Find and highlight a source** lets you search original entries by number, date or wording. Highlight a clarifying entry to draw attention to it. This does not select a winning value or remove any evidence.
+- **Recheck and revise** requests a revision and, if it passes local checks, independent validation (up to two paid requests). Both receive the questions and source references.
+- **Skip this NPC** discards the draft with no request or write. If the evidence is insufficient, scan again after a later update explicitly clarifies the conflict.
+
 - **Retry validation** sends the locally checked draft and its original evidence for one paid check. Use this when the validation response was unreadable or the check failed to complete.
 - **Revise and validate** sends the draft, original evidence and findings for revision, followed by a fresh independent check (up to two paid requests). This applies to malformed draft JSON, incomplete coverage or possible information loss. An invalid initial `npc_update` can also trigger a separate confirmation for one format repair and validation.
 - **Inspect draft** shows the current attempt. It stays in memory only. Discarding it or closing the dialog loses it. No retry is automatic. A failed check cannot be overridden. Warnings block Apply.

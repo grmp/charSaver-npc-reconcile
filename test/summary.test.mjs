@@ -880,3 +880,30 @@ test('explicit length stop blocks even parseable output and keeps the draft for 
     await assert.rejects(generateSummary(state, { service, profileId: 'p1', maxTokens: 100, timeout: 1 }, null),
         error => error.retry.action === 'revise' && error.retry.draft === content && /token limit/.test(error.message));
 });
+
+test('uncertainty remains blocking and the independent validator sees all review questions', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const questions = ['update:1: Synthetic disagreement', 'update:2: Missing explanation'];
+    let retry;
+    await assert.rejects(generateSummary(state, {}, null, async () => ({
+        text: JSON.stringify({ ...proposal(state), warnings: questions }),
+    })), error => {
+        retry = error.retry;
+        return retry.action === 'clarify' && error.code === 'SUMMARY_UNCERTAINTY';
+    });
+    assert.deepEqual(retry.issues, questions);
+    retry.reviewQuestions.highlighted = ['update:999'];
+    await assert.rejects(retrySummary(state, retry, {}, null, async () => assert.fail()), /no longer available/);
+    retry.reviewQuestions.highlighted = ['update:1'];
+    const tasks = [];
+    await assert.rejects(retrySummary(state, retry, {}, null, async (_, messages) => {
+        const input = JSON.parse(messages[1].content);
+        tasks.push(input.task);
+        assert.deepEqual(input.state, state);
+        assert.deepEqual(input.reviewQuestions, { questions, highlighted: ['update:1'] });
+        return { text: JSON.stringify(tasks.length === 1 ? proposal(state)
+            : { valid: false, issues: ['Still ambiguous'] }) };
+    }), error => error.code === 'SUMMARY_VALIDATION_FAILED'
+        && error.retry.reviewQuestions.questions.length === 2);
+    assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
+});
