@@ -550,8 +550,19 @@ function start() {
             label.textContent = 'Generating summary · ' + group.name;
             const service = await getProfileService();
             const result = await generateSummary(built.state, { service, profileId: settings.summaryProfile,
-                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout }, signal);
-            progress.value = 2;
+                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout }, signal, requestProfile, async error => {
+                const approved = confirm('The model returned an invalid npc_update: ' + error.message
+                    + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
+                    + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
+                if (approved) {
+                    progress.max = 3;
+                    progress.value = 1;
+                    label.textContent = 'Repairing summary format · ' + group.name;
+                }
+                return approved;
+            });
+            if (!result) return;
+            progress.value = progress.max;
             await task.check();
             proposal = { group, state: built.state, result, template, rawOverrides: approvedRaw };
             notice = 'Summary validated. Review the diff before applying.';

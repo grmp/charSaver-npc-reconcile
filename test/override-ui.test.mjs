@@ -51,7 +51,7 @@ const fixture = () => ({ entries: {
     1: entry(1, malformedBlock(), 1),
     2: entry(2, cleanBlock(2), 2),
 } });
-let data = fixture(), shareData = false;
+let data = fixture(), shareData = false, repairNextGeneration = false;
 const snapshot = () => shareData ? data : structuredClone(data);
 const storage = new Map(), warnings = [], confirmations = [], requests = [], writes = [], observedStates = [];
 const parseArray = value => {
@@ -120,7 +120,7 @@ async function selectCombinedOverrides() {
     assert.equal(activationButton().disabled, false);
 }
 
-test('combined overrides preserve sources and scope the post-apply scan to the applied NPC', async () => {
+test('combined overrides repair format with approval and scope the post-apply scan', async () => {
     registerHooks({ resolve(specifier, context, next) {
         if (specifier === '../../../../script.js')
             return { shortCircuit: true, url: 'data:text/javascript,export const isGenerating=()=>false' };
@@ -143,6 +143,18 @@ test('combined overrides preserve sources and scope the post-apply scan to the a
                 assert.equal(flagged.unparsed, true);
                 assert.ok(flagged.issues.some(issue => issue.code === 'malformed-relationship'
                     && issue.rawOverride?.kind === 'malformed-raw' && issue.originalCategory === 'structure'));
+                const value = { content: cleanBlock(2), warnings: [],
+                    coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })) };
+                if (repairNextGeneration) {
+                    repairNextGeneration = false;
+                    value.content = value.content.replace('trust=high', 'trust=');
+                }
+                return { content: JSON.stringify(value), usage: { input_tokens: 10, output_tokens: 5 } };
+            }
+            if (messages[0].content.startsWith('Repair the proposed NPC summary')) {
+                const { state, invalidProposal, error } = JSON.parse(messages[1].content);
+                assert.match(error, /Malformed property/);
+                assert.match(invalidProposal, /trust=/);
                 return { content: JSON.stringify({ content: cleanBlock(2), warnings: [],
                     coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })) }),
                 usage: { input_tokens: 10, output_tokens: 5 } };
@@ -171,9 +183,12 @@ test('combined overrides preserve sources and scope the post-apply scan to the a
     const unrelatedContent = data.entries[3].content;
     const run = find('Scan now').onclick();
     await selectCombinedOverrides();
+    repairNextGeneration = true;
     rawButton().onclick();
     await until(() => find('Apply summary'));
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
+    assert.ok(confirmations.some(message => message.includes('2 additional paid requests')
+        && message.includes('Malformed property') && message.includes('format repair')));
     assert.equal(writes.length, 0);
     assert.equal(data.entries[1].disable, false);
     assert.equal(data.entries[2].disable, false);
@@ -209,7 +224,7 @@ test('combined overrides preserve sources and scope the post-apply scan to the a
     assert.deepEqual(batch.activationOverride, { kind: 'activation-template', uid: 2, confirmed: true });
     assert.deepEqual(batch.rawOverrides, [{ kind: 'malformed-raw', uid: 1, blockId: '1:0', confirmed: true }]);
     assert.doesNotMatch(JSON.stringify(batch), /broken row|Keep this qualification/);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     assert.deepEqual(warnings, []);
 
     data = fixture();

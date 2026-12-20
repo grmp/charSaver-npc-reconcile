@@ -51,6 +51,10 @@ function proposal(state) {
         warnings: [],
     };
 }
+const malformedProposal = state => {
+    const value = proposal(state);
+    return { ...value, content: value.content.replace('trust=high', 'trust=') };
+};
 function assertTieReferences(state) {
     for (const tie of state.tieGroups || []) for (const member of tie.members) {
         const update = state.updates.find(candidate => candidate.blockId === member.blockId);
@@ -388,6 +392,70 @@ test('generation requires strict content, complete coverage and independent vali
     await assert.rejects(generateSummary(state, { maxTokens: 1 }, null,
         async () => ({ text: JSON.stringify(proposal(state)) })), /token estimate/);
 });
+test('authorized format repair preserves strict validation and aggregates usage', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const calls = [], authorizations = [];
+    const request = async (config, messages) => {
+        calls.push(messages);
+        if (calls.length === 1) return { text: JSON.stringify(malformedProposal(state)), usage: [1, 1], ms: 1 };
+        if (calls.length === 2) return { text: JSON.stringify(proposal(state)), usage: [2, 1], ms: 2 };
+        return { text: JSON.stringify({ valid: true, issues: [] }), usage: [3, 1], ms: 3 };
+    };
+    const result = await generateSummary(state, {}, null, request, async error => {
+        authorizations.push(error);
+        return true;
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(authorizations.length, 1);
+    assert.equal(authorizations[0].code, 'INVALID_SUMMARY_CONTENT');
+    assert.match(authorizations[0].message, /Malformed property/);
+    assert.match(authorizations[0].proposalText, /trust=/);
+    assert.match(calls[0][0].content, /nonempty value/);
+    assert.match(calls[1][0].content, /Repair the proposed NPC summary/);
+    const repairInput = JSON.parse(calls[1][1].content);
+    assert.equal(repairInput.task, 'repair_summary');
+    assert.match(repairInput.error, /Malformed property/);
+    assert.match(repairInput.invalidProposal, /trust=/);
+    assert.match(calls[2][0].content, /Independently validate/);
+    assert.deepEqual(result.usage, [6, 3]);
+    assert.equal(result.ms, 6);
+    assert.doesNotThrow(() => validateSummaryContent(result.content, state.output));
+});
+
+test('declined format repair sends no additional requests', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    let calls = 0, authorizations = 0;
+    const result = await generateSummary(state, {}, null, async () => {
+        calls++;
+        return { text: JSON.stringify(malformedProposal(state)) };
+    }, async () => { authorizations++; return false; });
+    assert.equal(result, null);
+    assert.equal(calls, 1);
+    assert.equal(authorizations, 1);
+});
+
+test('format repair still requires independent validation', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    let calls = 0;
+    await assert.rejects(generateSummary(state, {}, null, async () => {
+        calls++;
+        if (calls === 1) return { text: JSON.stringify(malformedProposal(state)) };
+        if (calls === 2) return { text: JSON.stringify(proposal(state)) };
+        return { text: JSON.stringify({ valid: false, issues: ['missing fact'] }) };
+    }, async () => true), /validation reported/);
+    assert.equal(calls, 3);
+});
+
+test('repair output must pass the same strict grammar', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    let calls = 0;
+    await assert.rejects(generateSummary(state, {}, null, async () => {
+        calls++;
+        return { text: JSON.stringify(malformedProposal(state)) };
+    }, async () => true), error => error.code === 'INVALID_SUMMARY_CONTENT');
+    assert.equal(calls, 2);
+});
+
 test('connection profiles expose no secrets and requests normalize output and failures', async () => {
     const service = {
         getSupportedProfiles: () => [{ id: 'p1', name: 'Synthetic', api: 'openai', mode: 'cc', secret: 'dummy-key' }],
