@@ -66,7 +66,7 @@ function fakeIO(data) {
             const target = stored.entries[uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
             if (field === 'disable') target.disable = decoded === 'true';
             else if (Array.isArray(target[field])) target[field] = parseArray(decoded);
-            else if (typeof target[field] === 'number') target[field] = Number(decoded);
+            else if (field === 'role' || typeof target[field] === 'number') target[field] = Number(decoded);
             else target[field] = decoded;
         },
         async verify(expected) { assert.equal(canonical(stored), canonical(expected)); },
@@ -135,13 +135,14 @@ test('activationTemplate without an override keeps the existing behavior', () =>
     const data = fixture(), g = group(data), built = summaryEvidence(g);
     assert.ok(built.state, built.reason);
     const template = activationTemplate(g, built.state);
-    assert.deepEqual(Object.keys(template).sort(), ['entry', 'uid']);
+    assert.deepEqual(Object.keys(template).sort(), ['entry', 'policy', 'uid']);
+    assert.deepEqual(template.policy, { key: 'union', role: 'latest-update' });
     assert.equal(template.uid, 2);
     assert.equal(template.entry, data.entries[2]);
     assert.equal(activationTemplate(g, built.state, null).uid, 2);
     assert.equal(activationTemplate(g, built.state, undefined).uid, 2);
     const conflicted = fixture();
-    conflicted.entries[2].key = ['Other'];
+    conflicted.entries[2].probability = 80;
     const cg = group(conflicted), cbuilt = summaryEvidence(cg);
     assert.throws(() => activationTemplate(cg, cbuilt.state), /Conflicting activation settings across summary sources/);
     assert.throws(() => activationTemplate(cg, cbuilt.state, null), /Conflicting activation settings/);
@@ -150,6 +151,116 @@ test('activationTemplate without an override keeps the existing behavior', () =>
     const baseline = activationTemplate(sg, sbuilt.state);
     assert.equal(baseline.uid, 5);
     assert.equal(baseline.entry, withSummary.entries[5]);
+    assert.deepEqual(baseline.policy, { key: 'union', role: 'previous-summary' });
+});
+
+test('default activation normalizes key-role defaults and keeps latest role ties fail closed', () => {
+    const defaults = fixture();
+    delete defaults.entries[1].key;
+    defaults.entries[2].key = [];
+    delete defaults.entries[1].role;
+    defaults.entries[2].role = 0;
+    const dg = group(defaults), dbuilt = summaryEvidence(dg);
+    assert.ok(dbuilt.state, dbuilt.reason);
+    assert.deepEqual(activationConflictFields(dg), []);
+    assert.doesNotThrow(() => activationTemplate(dg, dbuilt.state));
+    const previous = summaryFixture();
+    previous.entries[5].role = 0;
+    previous.entries[6].role = 2;
+    const pg = group(previous), pbuilt = summaryEvidence(pg);
+    assert.ok(pbuilt.state, pbuilt.reason);
+    const template = activationTemplate(pg, pbuilt.state);
+    assert.equal(template.uid, 5);
+    assert.equal(template.entry.role, 0);
+    assert.deepEqual(template.policy, { key: 'union', role: 'previous-summary' });
+    const tied = fixture();
+    tied.entries[2].content = block(stamp(1));
+    tied.entries[1].role = 1;
+    tied.entries[2].role = 2;
+    const tg = group(tied), tbuilt = summaryEvidence(tg);
+    assert.ok(tbuilt.state, tbuilt.reason);
+    assert.throws(() => activationTemplate(tg, tbuilt.state), /Conflicting activation settings/);
+    const selected = activationTemplate(tg, tbuilt.state, override(1));
+    assert.equal(selected.entry.role, 1);
+});
+
+test('default key union and latest role apply only to the new summary', async () => {
+    const data = fixture();
+    data.entries[1].key = ['Shared', 'Alpha'];
+    data.entries[1].role = 1;
+    data.entries[2].key = ['Beta', 'Shared'];
+    data.entries[2].role = 2;
+    const before = structuredClone(data.entries);
+    const g = group(data), built = summaryEvidence(g);
+    assert.ok(built.state, built.reason);
+    const template = activationTemplate(g, built.state);
+    assert.equal(template.uid, 2);
+    assert.deepEqual(template.policy, { key: 'union', role: 'latest-update' });
+    assert.notEqual(template.entry, data.entries[2]);
+    assert.deepEqual(template.entry.key, ['Alpha', 'Beta', 'Shared']);
+    assert.equal(template.entry.role, 2);
+    assert.deepEqual(data.entries, before);
+    const io = fakeIO(data), text = summaryContent(built.state);
+    const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, text, template);
+    assert.equal(batch.templateHash, await hash(activationValues(template.entry)));
+    assert.doesNotMatch(JSON.stringify(batch), /Alpha|Beta|Shared/);
+    const { uid } = await applySummary({ batch, name: 'Lena', state: built.state, content: text,
+        template, data, io });
+    assert.equal(batch.status, 'complete');
+    assert.deepEqual(io.stored.entries[uid].key, ['Alpha', 'Beta', 'Shared']);
+    assert.equal(io.stored.entries[uid].role, 2);
+    assert.deepEqual(io.stored.entries[1].key, ['Shared', 'Alpha']);
+    assert.deepEqual(io.stored.entries[2].key, ['Beta', 'Shared']);
+    assert.equal(io.stored.entries[1].role, 1);
+    assert.equal(io.stored.entries[2].role, 2);
+    assert.deepEqual(data.entries, before);
+    const sourceWrites = io.calls.filter(call => call[0] === 'set' && call[1] !== uid);
+    assert.ok(sourceWrites.length > 0);
+    assert.ok(sourceWrites.every(call => call[2] === 'disable' && call[3] === 'true'));
+});
+
+test('null key and role defaults are materialized before any Apply write', async () => {
+    const apply = async (data, selection = null) => {
+        const g = group(data), built = summaryEvidence(g);
+        assert.ok(built.state, built.reason);
+        const template = activationTemplate(g, built.state, selection);
+        const io = fakeIO(data), text = summaryContent(built.state);
+        const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, text, template);
+        const { uid } = await applySummary({ batch, name: 'Lena', state: built.state, content: text,
+            template, data, io });
+        assert.equal(batch.status, 'complete');
+        return { template, io, uid };
+    };
+    const latestData = fixture();
+    latestData.entries[1].key = null;
+    latestData.entries[1].role = null;
+    latestData.entries[2].key = null;
+    latestData.entries[2].role = null;
+    const latest = await apply(latestData);
+    assert.deepEqual(latest.template.entry.key, []);
+    assert.equal(latest.template.entry.role, 0);
+    assert.deepEqual(latest.io.stored.entries[latest.uid].key, []);
+    assert.equal(latest.io.stored.entries[latest.uid].role, 0);
+    assert.equal(latest.io.stored.entries[1].key, null);
+    assert.equal(latest.io.stored.entries[1].role, null);
+    const previousData = summaryFixture();
+    previousData.entries[5].role = null;
+    previousData.entries[6].role = 2;
+    const previous = await apply(previousData);
+    assert.deepEqual(previous.template.policy, { key: 'union', role: 'previous-summary' });
+    assert.equal(previous.template.entry.role, 0);
+    assert.equal(previous.io.stored.entries[previous.uid].role, 0);
+    assert.equal(previous.io.stored.entries[5].role, null);
+    const manualData = fixture();
+    manualData.entries[1].key = null;
+    manualData.entries[1].role = null;
+    manualData.entries[2].probability = 80;
+    const manual = await apply(manualData, override(1));
+    assert.deepEqual(manual.io.stored.entries[manual.uid].key, []);
+    assert.equal(manual.io.stored.entries[manual.uid].role, 0);
+    assert.equal(manual.io.stored.entries[1].key, null);
+    assert.equal(manual.io.stored.entries[1].role, null);
+    assert.equal(manual.template.override.kind, 'activation-template');
 });
 
 test('activationTemplate override selects one source while unselected values differ', () => {
@@ -322,7 +433,7 @@ test('createSummaryBatch without an override keeps the exact existing batch shap
     assert.equal(batch.templateUid, 2);
     assert.equal(batch.templateHash, await hash(activationValues(data.entries[2])));
     const conflicted = fixture();
-    conflicted.entries[2].key = ['Other'];
+    conflicted.entries[2].probability = 80;
     const cg = group(conflicted), cbuilt = summaryEvidence(cg);
     await assert.rejects(createSummaryBatch({ book: 'Book' }, cg, cbuilt.state, block(stamp(2)),
         { uid: 2, entry: conflicted.entries[2] }), /Conflicting activation settings/);

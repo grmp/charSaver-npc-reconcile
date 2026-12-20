@@ -571,8 +571,12 @@ function start() {
                 ? '\nRaw-evidence overrides used for generation only: '
                     + rawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
                     + '. Source text and normal assessment protections are unchanged.' : '';
+            const activationText = template.policy
+                ? 'Activation keys are merged across all sources; role follows '
+                    + (template.policy.role === 'previous-summary' ? 'the previous summary' : 'the newest update') + '.'
+                : 'Activation settings are copied from UID ' + template.uid + '.';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
-                + 'Activation settings are copied from UID ' + template.uid + '. Estimated new summary size ~'
+                + activationText + ' Estimated new summary size ~'
                 + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText;
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
                 + '\nConfirm no other session or editor is writing this book.')) return false;
@@ -594,6 +598,7 @@ function start() {
                 const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null);
                 ensure(currentTemplate.uid === template.uid
                     && canonical(activationValues(currentTemplate.entry)) === canonical(activationValues(template.entry))
+                    && canonical(currentTemplate.policy ?? null) === canonical(template.policy ?? null)
                     && canonical(currentTemplate.override ?? null) === canonical(template.override ?? null),
                 'Summary activation template changed. Generate and approve again.');
                 const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);

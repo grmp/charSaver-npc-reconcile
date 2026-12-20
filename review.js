@@ -180,7 +180,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             el(info, 'div', group.rows.length + ' active update entries · '
                 + (previous ? 'Summary UID ' + previous.entry.uid : 'No active summary'), 'nr-help');
             el(info, 'div', 'Source UIDs ' + group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
-            if (template) el(info, 'div', 'Activation template UID ' + template.uid, 'nr-help');
+            if (template) el(info, 'div', 'Activation template UID ' + template.uid
+                + (template.policy ? ' · Keys merged · Role from '
+                    + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update') : ''), 'nr-help');
             if (reason) el(info, 'div', reason, 'nr-reason');
             if (activationError && activationError !== reason)
                 el(info, 'div', activationError, 'nr-reason');
@@ -224,7 +226,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             };
             if (conflictFields.length) {
                 const override = el(row, 'div', '', 'nr-summary-override');
-                el(override, 'div', 'Conflicting activation fields: ' + conflictFields.join(', '), 'nr-reason');
+                el(override, 'div', 'Activation differences · automatic key union/'
+                    + (previous ? 'previous-summary role' : 'latest role') + ' · optional override: '
+                    + conflictFields.join(', '), 'nr-help');
                 activationSelector = el(override, 'select', '', 'text_pole');
                 activationSelector.setAttribute('aria-label', 'Activation template for ' + group.name);
                 const placeholder = el(activationSelector, 'option', 'Select template UID');
@@ -381,6 +385,10 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
         + state.updates.reduce((total, update) => total + update.content.length, 0);
     el(main, 'p', 'Estimated input text: ~' + Math.ceil(before / 4) + ' → ~'
         + estimate(result.content) + ' tokens · Activation template UID ' + template.uid, 'nr-help');
+    if (template.policy)
+        el(main, 'p', 'Activation policy: keys merged across all sources; role from '
+            + (template.policy.role === 'previous-summary' ? 'the previous summary' : 'the newest update')
+            + '. Existing source activation values are not rewritten.', 'nr-help');
     if (template.override)
         el(main, 'p', 'Activation override: only the new summary uses UID ' + template.uid
             + '. Existing source activation values are not rewritten.', 'nr-reason');

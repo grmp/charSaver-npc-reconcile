@@ -19,18 +19,50 @@ export function activationValues(entry) {
         && entry[field] !== undefined).map(field => [field, entry[field]]));
 }
 
+const activationPolicyFields = new Set(['key', 'role']);
+const comparableActivationValues = values => Object.fromEntries(Object.entries(values)
+    .filter(([field]) => !activationPolicyFields.has(field)));
+const activationRole = entry => entry.role ?? 0;
+const activationKeys = entry => {
+    const value = entry.key;
+    if (value == null) return [];
+    if (Array.isArray(value)) return value;
+    ensure(typeof value === 'string', 'Unsupported activation key encoding');
+    return [value];
+};
+const mergedActivationKeys = rows => [...new Set(rows.flatMap(row => activationKeys(row.entry)))]
+    .sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+const defaultActivationEntry = entry => entry.key === null || entry.role === null ? { ...entry,
+    ...(entry.key === null ? { key: [] } : {}),
+    ...(entry.role === null ? { role: 0 } : {}),
+} : entry;
+
 export function activationTemplate(group, state, override = null) {
     const rows = [...group.summaries, ...group.rows];
     ensure(rows.length, 'Summary activation template missing');
     if (override === null) {
-        const values = rows.map(row => canonical(validateActivation(row.entry)));
-        ensure(values.every(value => value === values[0]),
+        const values = rows.map(row => validateActivation(row.entry));
+        const comparable = values.map(value => canonical(comparableActivationValues(value)));
+        ensure(comparable.every(value => value === comparable[0]),
             'Conflicting activation settings across summary sources');
-        const previous = group.summaries[0];
-        const uid = previous?.entry.uid ?? state.updates.at(-1).uid;
-        const entry = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
-        ensure(entry, 'Summary activation template missing');
-        return { uid, entry };
+        const previous = group.summaries[0] || null;
+        const uid = previous?.entry.uid ?? state.updates.at(-1)?.uid;
+        const base = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
+        ensure(base, 'Summary activation template missing');
+        if (!previous) {
+            const times = state.updates.map(update => Date.parse(update.timestamp + 'Z'));
+            const latest = Math.max(...times);
+            const latestUids = new Set(state.updates.filter((update, index) => times[index] === latest)
+                .map(update => update.uid));
+            ensure(latestUids.size, 'Summary activation template missing');
+            const roles = new Set(rows.filter(row => latestUids.has(row.entry.uid))
+                .map(row => canonical(activationRole(row.entry))));
+            ensure(roles.size === 1, 'Conflicting activation settings across summary sources');
+        }
+        const keys = mergedActivationKeys(rows), baseKeys = Object.hasOwn(base, 'key') ? base.key : [];
+        const entry = canonical(baseKeys) === canonical(keys) ? base : { ...base, key: keys };
+        return { uid, entry: defaultActivationEntry(entry),
+            policy: { key: 'union', role: previous ? 'previous-summary' : 'latest-update' } };
     }
     ensure(typeof override === 'object' && !Array.isArray(override)
         && override.kind === 'activation-template' && Number.isSafeInteger(override.uid)
@@ -41,7 +73,7 @@ export function activationTemplate(group, state, override = null) {
     const sourceFingerprint = canonical(sources.map(({ uid, values }) => ({ uid, values })));
     ensure(!Object.hasOwn(override, 'sourceFingerprint') || override.sourceFingerprint === sourceFingerprint,
         'Summary activation template changed. Generate and approve again.');
-    return { uid: selected.uid, entry: selected.row.entry,
+    return { uid: selected.uid, entry: defaultActivationEntry(selected.row.entry),
         override: { kind: 'activation-template', uid: selected.uid, confirmed: true, sourceFingerprint } };
 }
 
@@ -76,8 +108,12 @@ export function activationSources(group) {
 export function activationConflictFields(group) {
     const sources = activationSources(group), conflicting = [];
     for (const field of activationFields) {
-        const marks = new Set(sources.map(({ values }) => Object.hasOwn(values, field)
-            ? 'value:' + canonical(values[field]) : 'missing'));
+        const marks = new Set(sources.map(({ values }) => {
+            const normalized = { ...values };
+            if (!Object.hasOwn(normalized, 'key') || normalized.key == null) normalized.key = [];
+            if (!Object.hasOwn(normalized, 'role') || normalized.role == null) normalized.role = 0;
+            return Object.hasOwn(normalized, field) ? 'value:' + canonical(normalized[field]) : 'missing';
+        }));
         if (marks.size > 1) conflicting.push(field);
     }
     return conflicting.sort();
@@ -102,6 +138,7 @@ export async function createSummaryBatch(scope, group, state, content, template)
     const expected = activationTemplate(group, state, template.override);
     ensure(expected.uid === template.uid
         && canonical(activationValues(expected.entry)) === canonical(activationValues(template.entry))
+        && canonical(expected.policy ?? null) === canonical(template.policy ?? null)
         && canonical(overrideMark(expected.override)) === canonical(overrideMark(template.override)),
     'Summary activation template changed or conflicts with another source');
     const rows = [...group.summaries, ...group.rows];
@@ -222,6 +259,14 @@ export function summaryGroup(scan, name) {
     return group;
 }
 
+const summaryProblemContext = group => {
+    const sources = [...new Set((group.issues || []).map(issue => issue?.blockId
+        ? 'block ' + issue.blockId : issue?.uid != null ? 'UID ' + issue.uid : null).filter(Boolean))];
+    const details = sources.slice(0, 3).join(', ');
+    return group.name + (sources.length ? ' (' + details
+        + (sources.length > 3 ? ', +' + (sources.length - 3) + ' more' : '') + ')' : '');
+};
+
 export function summaryScanProblem(scan, onlyName = null) {
     const identityProblem = summaryIdentityProblem(scan);
     if (identityProblem) return identityProblem;
@@ -229,12 +274,13 @@ export function summaryScanProblem(scan, onlyName = null) {
         : scan.groups.filter(candidate => candidate.name === onlyName);
     if (onlyName !== null && groups.length !== 1) return 'Summary evidence unavailable';
     for (const group of groups) {
+        const context = summaryProblemContext(group);
         const problem = summaryBlockerReason(group);
-        if (problem) return problem;
+        if (problem) return context + ': ' + problem;
         const rawProblem = summaryRawEvidenceProblem(group);
-        if (rawProblem) return rawProblem;
+        if (rawProblem) return context + ': ' + rawProblem;
         if (group.rows.some(row => row.reasons.includes('Summary coverage')))
-            return 'Mixed active summary and source evidence';
+            return context + ': Mixed active summary and source evidence';
     }
     return '';
 }

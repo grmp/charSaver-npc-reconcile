@@ -226,7 +226,7 @@ test('summary scan scope ignores only unrelated NPC evidence', () => {
     const scan = analyze(data, 0);
     assert.match(summaryScanProblem(scan), /Malformed relationship/);
     assert.equal(summaryScanProblem(scan, 'Lena'), '');
-    assert.match(summaryScanProblem(scan, 'Other'), /Malformed relationship/);
+    assert.equal(summaryScanProblem(scan, 'Other'), 'Other (block 3:0): Malformed relationship');
     assert.equal(summaryScanProblem(scan, 'Missing'), 'Summary evidence unavailable');
 });
 

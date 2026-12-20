@@ -280,3 +280,45 @@ test('summary actions stay disabled for book-wide identity and activation valida
     assert.ok(activation.tree.some(element=>element.textContent==='Unsupported activation value'));
     assert.equal(activation.tree.find(element=>element.textContent==='Create summary').disabled,true);
 });
+
+test('key union and latest role leave the normal summary action enabled',()=>{
+    const automatic = structuredClone(data);
+    automatic.entries[1].key = ['Alpha'];
+    automatic.entries[1].role = 1;
+    automatic.entries[2].key = ['Beta'];
+    automatic.entries[2].role = 2;
+    automatic.entries[3].key = ['Alpha', 'Beta'];
+    automatic.entries[3].role = 2;
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    globalThis.document = ui;
+    renderReview({scan:analyze(automatic,1),main,footer,label,selected:new Set(),writable:false,
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+    assert.equal(main.tree.find(element=>element.textContent==='Create summary').disabled,false);
+    assert.ok(main.tree.some(element=>element.textContent.includes('Keys merged · Role from newest update')));
+    assert.ok(main.tree.some(element=>element.textContent.startsWith(
+        'Activation differences · automatic key union/latest role · optional override:')));
+});
+
+test('previous summary role label matches the automatic policy',()=>{
+    const previous = structuredClone(data);
+    previous.entries[1].key = ['Alpha'];
+    previous.entries[1].role = 1;
+    previous.entries[2].key = ['Beta'];
+    previous.entries[2].role = 2;
+    previous.entries[3].key = ['Alpha', 'Beta'];
+    previous.entries[3].role = 2;
+    previous.entries[4] = entry(4,'<npc_update name="Lena" timestamp="2025-01-01T10:00">\n'
+        + '- Relationships=\n  - M= trust=high\n</npc_update>');
+    previous.entries[4].comment = 'Update Lena Summary';
+    previous.entries[4].key = ['Alpha'];
+    previous.entries[4].role = 0;
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    globalThis.document = ui;
+    renderReview({scan:analyze(previous,1),main,footer,label,selected:new Set(),writable:false,
+        configured:false,usage:()=>'',choose(){},summaryEnabled:true,summaryConfigured:true,summaryWritable:true});
+    assert.equal(main.tree.find(element=>element.textContent==='Update summary').disabled,false);
+    assert.ok(main.tree.some(element=>element.textContent.includes('Role from previous summary')));
+    assert.ok(main.tree.some(element=>element.textContent.startsWith(
+        'Activation differences · automatic key union/previous-summary role · optional override:')));
+    assert.ok(!main.tree.some(element=>element.textContent.includes('automatic key union/latest role')));
+});

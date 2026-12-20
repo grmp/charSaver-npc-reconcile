@@ -462,7 +462,7 @@ test('literal and JSON field encoding round-trip host parsing and reject unsuppo
 
 test('conflicting or filtered source activation settings block compaction before writes', async () => {
     const data = fixture();
-    data.entries[2].key = ['Other'];
+    data.entries[2].probability = 80;
     const g = group(data), built = summaryEvidence(g);
     assert.throws(() => activationTemplate(g, built.state), /Conflicting activation settings/);
     await assert.rejects(createSummaryBatch({ book: 'Book' }, g, built.state, block(stamp(2)),
