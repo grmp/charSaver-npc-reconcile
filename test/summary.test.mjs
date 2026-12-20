@@ -7,7 +7,7 @@ import { requestProfile, supportedProfiles } from '../profile-connection.js';
 import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
-    inspectSummaryBatch, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
+    inspectSummaryBatch, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
 const block = (timestamp, body = relationships(), name = 'Lena') =>
@@ -700,6 +700,78 @@ test('a later compaction replaces the previous summary and restores only the lat
     assert.equal(io.stored.entries[6].disable, false);
     assert.deepEqual(io.stored.entries[1], firstSource);
 });
+test('resume can allocate once only if creation was never dispatched', async () => {
+    for (const dispatched of [true, false]) {
+        const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+        const method = dispatched ? 'create' : 'check', original = io[method];
+        io[method] = async () => { throw Error('Offline'); };
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Offline/);
+        io[method] = original;
+        const attempt = resumeSummary({ batch: prepared.batch, draft: prepared.content, data, io });
+        if (dispatched) await assert.rejects(attempt);
+        else await attempt;
+        assert.equal(io.calls.filter(call => call[0] === 'create').length, dispatched ? 0 : 1);
+    }
+});
+
+test('resume every field boundary before dispatch or after an unacknowledged save without duplicating writes', async () => {
+    for (const landed of [true, false]) for (let stop = 1; stop <= 7; stop++) {
+        const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+        const set = io.set;
+        let writes = 0;
+        io.set = async (...args) => {
+            const interrupt = ++writes === stop;
+            if (!interrupt || landed) await set(...args);
+            if (interrupt) throw Error('Disconnected');
+        };
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Disconnected/);
+        const batch = JSON.parse(JSON.stringify(prepared.batch));
+        const draft = io.stored.entries[batch.summaryUid].content ? null : prepared.content;
+        await resumeSummary({ batch, data: structuredClone(io.stored), draft, io });
+        assert.equal(io.calls.filter(call => call[0] === 'create').length, 1);
+        assert.equal(io.calls.filter(call => call[0] === 'set').length, 7);
+        assert.equal(batch.status, 'complete');
+        assert.equal((await restorableSummary(batch, io.stored, [batch])).length, 3);
+        assert.equal(io.stored.entries[batch.summaryUid].content, prepared.content);
+        assert.doesNotMatch(canonical(batch), /Lena|Marcus|trust|npc_update/);
+    }
+});
+
+test('resume refuses modified checkpoints, unrelated edits and interrupted undo', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    io.failWhen = (_, field) => field === 'content';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const { batch, content } = prepared;
+    const before = io.calls.length;
+    for (const edit of [book => book.entries[0].comment += 'x', book => book.entries[1].disable = true,
+        book => book.entries[batch.summaryUid].key.push('External'), book => delete book.entries[batch.summaryUid]]) {
+        const changed = structuredClone(io.stored);
+        edit(changed);
+        await assert.rejects(resumeSummary({ batch, data: changed, draft: content, io }));
+    }
+    await assert.rejects(resumeSummary({ batch, data: io.stored, draft: content + 'changed', io }));
+    await assert.rejects(resumeSummary({ batch: { ...batch, undoStarted: true }, data: io.stored, draft: content, io }));
+    assert.equal(io.calls.length, before);
+});
+
+test('older interrupted saves can reuse exact validated text already present on disk', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    io.failWhen = (_, field) => field === 'comment';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const { batch } = prepared;
+    delete batch.baseline;
+    delete batch.winnerIds;
+    delete batch.items[0].beforeWrite;
+    delete batch.items[0].afterWrite;
+    const changed = structuredClone(io.stored);
+    changed.entries[batch.summaryUid].content += 'edited';
+    await assert.rejects(summaryContinuation(batch, changed));
+    io.failWhen = null;
+    await resumeSummary({ batch, data: io.stored, io });
+    assert.equal(batch.status, 'complete');
+    assert.equal(io.calls.filter(call => call[2] === 'content').length, 1);
+});
+
 test('an unfinished summary can be left inactive only with intact originals', async () => {
     const data = fixture(), io = fakeIO(data), { batch, state, content, template } = await preparation(data);
     io.failWhen = (_, field) => field === 'content';

@@ -4,7 +4,7 @@ import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
-import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
 import { button, el, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
@@ -19,6 +19,23 @@ const scopeLabel = s => (s.book || 'No lorebook selected') + ' · ' + s.scope
     + ' — Changes may affect every chat sharing this lorebook.';
 const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
     'Provider tokens (in/out) ' + d.usage.join('/') : 'Usage unavailable');
+
+// Keep only approved output in the tab, separate from the durable operation journal.
+const pendingTexts = new Map();
+function checkpoint(batch, content) {
+    const key = 'npc-reconcile-save:' + context().accountStorage.getItem('npc-reconcile-journal') + ':' + batch.id;
+    if (content === null) {
+        pendingTexts.delete(key);
+        try { sessionStorage.removeItem(key); } catch { /* Tab storage unavailable. */ }
+    } else if (content !== undefined) {
+        pendingTexts.set(key, content);
+        try { sessionStorage.setItem(key, content); }
+        catch { notify('Recovery is available in memory only. Keep this page open until the save finishes.'); }
+    } else {
+        if (pendingTexts.has(key)) return pendingTexts.get(key);
+        try { return sessionStorage.getItem(key); } catch { return null; }
+    }
+}
 
 function start() {
     const c = context();
@@ -365,7 +382,7 @@ function start() {
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
                     const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
                     const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
-                        + '. Inspect World Info and acknowledge manual resolution in History before writing.' : '';
+                        + '. Open History to check whether the save can resume.' : '';
                     const writable = capable && !unresolved.length;
                     const summaryWritable = Boolean(writable && context().SlashCommandParser?.commands?.createentry?.callback);
                     let current = { task, scan, log, writable, summaryWritable, historyWritable: capable,
@@ -381,7 +398,7 @@ function start() {
                                 try { reviewResult = await review(current); }
                                 catch (error) { outcome ??= error; }
                             }
-                            if (reviewResult?.type === 'summary-resolved') outcome = null;
+                            if (['summary-resolved', 'summary-applied'].includes(reviewResult?.type)) outcome = null;
                             latestLog = journal(context());
                             const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book);
                             resolutionRequired ||= latestUnresolved.length > 0;
@@ -407,7 +424,7 @@ function start() {
                             }
                             resolutionRequired = true;
                             reason = [latestUnresolved.length ? 'Summary needs review' : '', evidenceProblem]
-                                .filter(Boolean).join(' · ') + '. Chat remains locked until manual resolution or page reload.';
+                                .filter(Boolean).join(' · ') + '. Chat remains locked until recovery or page reload.';
                         } catch (error) {
                             outcome ??= error;
                             if (!resolutionRequired) throw error;
@@ -704,6 +721,41 @@ function start() {
             proposal = { group, state, result, template: context.template, rawOverrides: context.rawOverrides };
             notice = 'Summary validated. Review the diff before applying.';
         }
+        function summaryWriter(journalLog, creating) {
+            task.writing = true;
+            task.creating = creating;
+            const io = hostIO({ context, scope, guard: task.guard, persist: journalLog.persist,
+                expect: expected => { task.expected = canonical(expected); },
+                created: stored => { task.creating = false; task.expected = canonical(stored); },
+                progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
+            io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
+            return io;
+        }
+        async function continueSave(batch) {
+            const plan = reports.get(batch)?.plan;
+            ensure(historyWritable && plan && navigator.locks);
+            const action = plan.allocate ? 'Create and activate the approved summary'
+                : plan.active ? 'Keep the verified summary active' : 'Finish and activate the approved summary';
+            if (!confirm(scopeLabel(scope) + '\n' + action + ' for ' + plan.name + (plan.allocate ? '?' : ' (UID ' + plan.uid + ')?')
+                + (plan.remaining.length ? '\nDeactivate remaining source UIDs ' + plan.remaining.join(', ') : '\nNo sources left to deactivate.')
+                + '\nNo model requests. Confirm no other session or editor is writing this book.')) return false;
+            progress.hidden = false;
+            progress.max = plan.remaining.length + 6;
+            progress.value = 0;
+            const saved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
+                ensure(lock, 'Another tab is reconciling this book.');
+                const latest = journal(context());
+                const unresolved = unresolvedSummaryBatches(latest.history, scope.book);
+                ensure(unresolved.length === 1 && canonical(unresolved[0]) === canonical(batch)
+                    && latest.history.filter(b => b.book === scope.book).at(-1)?.id === batch.id);
+                await task.check();
+                const io = summaryWriter(latest, Boolean(plan.allocate));
+                const result = await resumeSummary({ batch: unresolved[0], data, draft: checkpoint(batch), io });
+                checkpoint(batch, null);
+                return result;
+            });
+            return { type: 'summary-applied', name: plan.name, uid: saved.uid };
+        }
         async function applyProposal() {
             ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
             ensure(!unresolvedSummaryBatches(log.history, scope.book).length,
@@ -727,6 +779,7 @@ function start() {
                 + activationText + ' Estimated new summary size ~'
                 + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
+                + '\nThe approved text will be kept in this tab for recovery until the save finishes or you close the attempt.'
                 + '\nConfirm no other session or editor is writing this book.')) return false;
             progress.hidden = false;
             progress.max = sourceUids.length + 6;
@@ -751,15 +804,11 @@ function start() {
                 'Summary activation template changed. Generate and approve again.');
                 const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);
                 log.history.push(batch);
-                task.writing = true;
-                task.creating = true;
-                const io = hostIO({ context, scope, guard: task.guard, persist: log.persist,
-                    expect: expected => { task.expected = canonical(expected); },
-                    created: stored => { task.creating = false; task.expected = canonical(stored); },
-                    progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
-                io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
+                checkpoint(batch, result.content);
+                const io = summaryWriter(log, true);
                 const applied = await applySummary({ batch, name: current.name, state: rebuilt.state,
                     content: result.content, template: currentTemplate, data: task.data, io });
+                checkpoint(batch, null);
                 newUid = applied.uid;
             });
             notify('Summary compaction complete · UID ' + newUid);
@@ -770,7 +819,20 @@ function start() {
             if (historyMode && !reports.size) {
                 const batches = unresolvedSummaryBatches(log?.history || [], scope.book);
                 if (batches.length && await savedStateMatches()) {
-                    for (const batch of batches) reports.set(batch, await inspectSummaryBatch(batch, data));
+                    for (const batch of batches) {
+                        const report = batch.awaitingCreate ? { unallocated: true } : await inspectSummaryBatch(batch, data);
+                        if (report && historyWritable && batches.length === 1
+                            && (!batch.awaitingCreate || context().SlashCommandParser?.commands?.createentry?.callback)
+                            && log.history.filter(b => b.book === scope.book).at(-1) === batch) {
+                            try { report.plan = await summaryContinuation(batch, data, checkpoint(batch)); }
+                            catch {
+                                report.problem = data.entries[batch.summaryUid]?.content || checkpoint(batch)
+                                    ? 'The saved entry, sources or approval could not be matched. Resume is blocked.'
+                                    : 'The approved text is missing. Try the original browser tab before closing this attempt.';
+                            }
+                        }
+                        reports.set(batch, report);
+                    }
                 }
             }
             const choice = await action();
@@ -780,12 +842,17 @@ function start() {
             footer.replaceChildren(); main.inert = true;
             try {
                 if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }
+                if (choice?.type === 'resumeSummary') {
+                    const result = await continueSave(choice.batch);
+                    if (result) return result;
+                    continue;
+                }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
                     if (choice.keep) {
                         if (!confirm('Keep all originals active and leave UID ' + batch.summaryUid
-                            + ' inactive? This closes the attempt in local history only. No lorebook changes or model requests.')) continue;
-                    } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
+                            + ' inactive? This closes the attempt and discards the saved draft in this tab. No lorebook changes or model requests.')) continue;
+                    } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? This ends recovery and discards the saved draft in this tab. Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
                         + batch.items.map(item => item.uid).join(', '))) continue;
                     ensure(navigator.locks, 'Resolution lock unavailable');
                     const resolved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
@@ -801,6 +868,7 @@ function start() {
                             task.guard();
                         }
                         resolveSummaryBatch(current, latest);
+                        checkpoint(current, null);
                         return true;
                     });
                     if (resolved === 'refresh') { notify('Saved state changed. Check the entries again.'); return; }

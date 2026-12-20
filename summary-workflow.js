@@ -1,5 +1,5 @@
-import { canonical, hash, summaryComment } from './analysis.js';
-import { summaryBlockerReason, summaryRawEvidenceProblem, validateSummaryContent } from './summary.js';
+import { analyze, canonical, hash, summaryComment } from './analysis.js';
+import { conflictOptions, summaryEvidence, summaryBlockerReason, summaryRawEvidenceProblem, validateSummaryContent } from './summary.js';
 import { ensure } from './workflow.js';
 
 export const activationFields = Object.freeze([
@@ -160,13 +160,23 @@ export async function createSummaryBatch(scope, group, state, content, template)
 }
 
 async function writeField(expected, uid, field, value, io, item, status = 'writing') {
+    const checkpoint = item?.operation === 'create' && status === 'writing' ? {
+        beforeWrite: await hash(expected.entries[uid]),
+        afterWrite: await hash({ ...expected.entries[uid], [field]: value }),
+    } : null;
     await io.check(expected);
     io.beforeDispatch?.();
-    if (item) { item.status = status; item.field = field; io.persist(); }
+    if (item) {
+        if (checkpoint) Object.assign(item, checkpoint);
+        item.status = status;
+        item.field = field;
+        io.persist();
+    }
     expected.entries[uid][field] = structuredClone(value);
     await io.set(uid, field, encodeValue(value), expected);
     await io.verify(expected);
     io.guard();
+    if (checkpoint) item.beforeWrite = item.afterWrite;
     if (item) delete item.field;
     io.persist();
 }
@@ -190,59 +200,189 @@ export async function applySummary({ batch, name, state, content, template, data
     for (const item of batch.items)
         ensure(item.operation === 'disable' && item.status === 'pending' && expected.entries[item.uid]?.disable === false
             && await hash(expected.entries[item.uid]) === item.fingerprint, 'Summary source evidence changed.');
+    batch.baseline = await hash(data);
+    batch.winnerIds = conflictList(state).map(({ tieId, counterpart, property }) =>
+        state.winners?.find(w => w.tieId === tieId && w.counterpart === counterpart && w.property === property)?.uid ?? null);
+    batch.awaitingCreate = true;
     batch.status = 'creating';
     io.persist();
     try {
-        await io.check(expected, 'createentry');
-        io.beforeDispatch?.();
-        let item;
-        const created = await io.create(expected, async uid => {
-            item = { uid, operation: 'create', status: 'creating', fingerprint: null,
-                disabled: null, activated: null, reason: 'Summary compaction · Create and activate', replacements: [] };
-            batch.summaryUid = uid;
-            batch.items.unshift(item);
-            io.persist();
-        });
-        expected = created.data;
-        const uid = created.uid, entry = expected.entries[uid];
-        ensure(item?.uid === uid, 'Summary create allocation was not journaled');
-        item.fingerprint = await hash(entry);
-        item.status = 'writing';
+        expected = await allocateSummary(batch, expected, io);
+        return await finishSummary(batch, expected, name, content, values, io);
+    } catch (error) {
+        batch.status = 'interrupted';
+        throw error;
+    } finally { io.persist(); }
+}
+
+async function allocateSummary(batch, expected, io) {
+    await io.check(expected, 'createentry');
+    io.beforeDispatch?.();
+    delete batch.awaitingCreate;
+    io.persist();
+    let item;
+    const created = await io.create(expected, async uid => {
+        item = { uid, operation: 'create', status: 'creating', fingerprint: null,
+            disabled: null, activated: null, reason: 'Summary compaction · Create and activate', replacements: [] };
+        batch.summaryUid = uid;
+        batch.items.unshift(item);
         io.persist();
-        ensure(entry && entry.uid === uid && !entry.content && !entry.comment && (!entry.key || !entry.key.length),
-            'Unexpected new entry defaults or UID. Inspect before retrying.');
+    });
+    expected = created.data;
+    const uid = created.uid, entry = expected.entries[uid];
+    ensure(item?.uid === uid, 'Summary create allocation was not journaled');
+    ensure(entry && entry.uid === uid && !entry.content && !entry.comment && (!entry.key || !entry.key.length),
+        'Unexpected new entry defaults or UID. Inspect before retrying.');
+    item.fingerprint = await hash(entry);
+    item.status = 'writing';
+    io.persist();
+    return expected;
+}
+
+// The same ordered writer handles the initial save and a separately confirmed continuation.
+async function finishSummary(batch, expected, name, content, values, io) {
+    const [item, ...sources] = batch.items;
+    const uid = item.uid, entry = expected.entries[uid];
+    if (item.status !== 'verified' && !(item.activated && entry.disable === false)) {
         for (const [field, value] of Object.entries(values))
             ensure(value !== null || canonical(entry[field]) === canonical(value),
                 'Unsupported null activation value. Inspect the created UID before retrying.');
-        await writeField(expected, uid, 'disable', true, io, item);
-        await writeField(expected, uid, 'content', content, io, item);
-        await writeField(expected, uid, 'comment', summaryComment(name), io, item);
-        for (const field of activationFields) {
-            if (!Object.hasOwn(values, field)) continue;
-            if (canonical(expected.entries[uid][field]) !== canonical(values[field]))
-                await writeField(expected, uid, field, values[field], io, item);
+        const fields = { disable: true, content, comment: summaryComment(name), ...values };
+        for (const [field, value] of Object.entries(fields)) {
+            if (canonical(entry[field]) !== canonical(value))
+                await writeField(expected, uid, field, value, io, item);
         }
-        item.disabled = await hash(expected.entries[uid]);
-        item.activated = await hash({ ...expected.entries[uid], disable: false });
+        item.disabled = await hash(entry);
+        item.activated = await hash({ ...entry, disable: false });
         item.status = 'created';
         batch.status = 'created';
         io.persist();
         await writeField(expected, uid, 'disable', false, io, item);
-        item.activated = await hash(expected.entries[uid]);
-        item.status = 'verified';
-        batch.status = 'activated';
-        io.persist();
-        for (const source of batch.items.slice(1)) {
-            const current = expected.entries[source.uid];
-            ensure(source.operation === 'disable' && source.status === 'pending' && current?.disable === false
+    }
+    ensure(entry.disable === false && item.activated === await hash(entry));
+    item.status = 'verified';
+    delete item.field;
+    delete item.beforeWrite;
+    delete item.afterWrite;
+    batch.status = 'activated';
+    io.persist();
+    for (const source of sources) {
+        const current = expected.entries[source.uid];
+        if (current.disable === false) {
+            ensure(source.operation === 'disable' && ['pending', 'writing'].includes(source.status)
                 && await hash(current) === source.fingerprint, 'Summary source changed before deactivation.');
             await writeField(expected, source.uid, 'disable', true, io, source);
-            source.status = 'verified';
-            io.persist();
+        } else ensure(current.disable === true && await hash(current) === source.disabled);
+        source.status = 'verified';
+        delete source.field;
+        io.persist();
+    }
+    await io.check(expected);
+    batch.status = 'complete';
+    return { uid, items: batch.items };
+}
+
+const conflictList = state => (state.tieGroups || []).flatMap(tie => tie.conflicts.map(conflict =>
+    ({ ...conflict, tieId: tie.id })));
+
+async function approvedState(group, batch) {
+    const build = choices => summaryEvidence(group, Infinity, batch.rawOverrides, choices).state;
+    const base = build([]);
+    ensure(base);
+    const conflicts = conflictList(base);
+    // Older journals only retained the evidence hash. Accept a reconstruction only on an exact match.
+    let combinations = [[]];
+    if (batch.winnerIds) ensure(batch.winnerIds.length === conflicts.length);
+    else if (await hash(base) === batch.evidenceMark) return base;
+    for (const [index, conflict] of conflicts.entries()) {
+        const ids = batch.winnerIds ? [batch.winnerIds[index]] : [null, ...conflictOptions(conflict).map(v => v.uid)];
+        ensure(combinations.length * ids.length <= 64);
+        combinations = combinations.flatMap(choices => ids.map(uid => uid === null ? choices
+            : [...choices, { ...conflict, uid }]));
+    }
+    for (const choices of combinations) {
+        const state = build(choices);
+        if (state && await hash(state) === batch.evidenceMark) return state;
+    }
+    throw Error('The approved evidence or winning updates could not be verified.');
+}
+
+async function matchesPartial(item, entry, name, content, legacy) {
+    const mark = await hash(entry);
+    if (item.status === 'verified') return mark === item.activated && entry.disable === false;
+    if (item.status === 'created') return entry.disable === true && mark === item.disabled;
+    if (item.status !== 'writing') return false;
+    if (item.activated) return mark === item.activated || mark === item.disabled;
+    if (item.beforeWrite) return mark === item.beforeWrite || mark === item.afterWrite;
+    if (mark === item.fingerprint) return true;
+    if (!legacy || entry.disable !== true || entry.content !== content
+        || !['', summaryComment(name)].includes(entry.comment)) return false;
+    // Confirm an older incomplete entry by matching its exact allocation defaults.
+    for (const disable of [false, true]) {
+        for (const key of [entry.key, []]) {
+            if (await hash({ ...entry, disable, key, content: '', comment: '' }) === item.fingerprint) return true;
         }
-        await io.check(expected);
-        batch.status = 'complete';
-        return { uid, items: batch.items };
+    }
+    return false;
+}
+
+export async function summaryContinuation(batch, data, draft) {
+    ensure(batch.kind === 'summary' && ['creating', 'created', 'activated', 'interrupted'].includes(batch.status));
+    const allocate = batch.awaitingCreate === true && batch.summaryUid === null && Boolean(batch.baseline);
+    const item = allocate ? null : batch.items[0], sources = allocate ? batch.items : batch.items.slice(1);
+    const uid = batch.summaryUid, entry = allocate ? null : data.entries[uid];
+    ensure(sources.length && !batch.undoStarted);
+    if (!allocate) ensure(Number.isSafeInteger(uid) && item?.operation === 'create' && item.uid === uid
+        && entry?.uid === uid && item.fingerprint);
+    const content = entry?.content || draft;
+    ensure(content && await hash(content) === batch.contentHash, 'The validated text is missing or changed.');
+    const baseline = structuredClone(data);
+    if (!allocate) delete baseline.entries[uid]; // In-memory reconstruction only. Never sent to the host.
+    let pending = false;
+    const remaining = [];
+    for (const source of sources) {
+        const original = baseline.entries[source.uid];
+        ensure(source.operation === 'disable' && source.before === false && original?.uid === source.uid
+            && ['pending', 'writing', 'verified'].includes(source.status));
+        if (source.status !== 'pending') ensure(!pending && item?.status === 'verified');
+        pending ||= source.status !== 'verified';
+        if (original.disable === true) {
+            ensure(source.status !== 'pending' && await hash(original) === source.disabled);
+            original.disable = false;
+        } else {
+            ensure(original.disable === false && source.status !== 'verified');
+            remaining.push(source.uid);
+        }
+        ensure(await hash(original) === source.fingerprint);
+    }
+    if (batch.baseline) ensure(await hash(baseline) === batch.baseline);
+    const scan = analyze(baseline, 0);
+    const group = scan.groups.find(g => g.rows.some(row => row.entry.uid === sources.at(-1).uid));
+    ensure(group && !scan.invalid.length);
+    const rows = [...group.summaries, ...group.rows];
+    ensure(canonical(rows.map(row => row.entry.uid)) === canonical(sources.map(source => source.uid)));
+    const state = await approvedState(group, batch);
+    validateSummaryContent(content, state.output, state.winners);
+    const template = activationTemplate(group, state, batch.activationOverride);
+    const values = validateActivation(template.entry);
+    ensure(template.uid === batch.templateUid && await hash(values) === batch.templateHash);
+    if (allocate) return { name: group.name, content, values, remaining, uid, allocate };
+    ensure(await matchesPartial(item, entry, group.name, content, !batch.baseline));
+    if (await hash(entry) === item.fingerprint)
+        ensure(!entry.content && !entry.comment && (!entry.key || !entry.key.length));
+    if (!batch.baseline && entry.key?.length) ensure(canonical(entry.key) === canonical(values.key));
+    if (item.activated) ensure(await hash({ ...entry, disable: false, content, comment: summaryComment(group.name),
+        ...values }) === item.activated);
+    return { name: group.name, content, values, remaining, uid, active: Boolean(item.activated && !entry.disable) };
+}
+
+export async function resumeSummary({ batch, data, draft, io }) {
+    const plan = await summaryContinuation(batch, data, draft);
+    await io.check(data);
+    try {
+        let expected = structuredClone(data);
+        if (plan.allocate) expected = await allocateSummary(batch, expected, io);
+        return await finishSummary(batch, expected, plan.name, plan.content, plan.values, io);
     } catch (error) {
         batch.status = 'interrupted';
         throw error;
@@ -351,6 +491,7 @@ export async function undoSummary({ batch, items, data, io }) {
     const expected = structuredClone(data);
     // Keep the created summary active until every prior baseline has been restored.
     const ordered = items.slice().sort((a, b) => a.operation === 'create' ? 1 : b.operation === 'create' ? -1 : 0);
+    batch.undoStarted = true;
     batch.status = 'restoring';
     io.persist();
     try {

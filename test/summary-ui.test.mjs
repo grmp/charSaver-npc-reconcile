@@ -55,6 +55,7 @@ const data = { entries: {
 } };
 const storage = new Map(), warnings = [], confirmations = [], requests = [], requestOptions = [],
     connectionTests = [], writes = [];
+const tabStorage = new Map();
 const streamingGate = Promise.withResolvers();
 let freshGate = null, generationMode = 'valid';
 const c = {
@@ -172,6 +173,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
         constructor(name, value) { super('option'); this.textContent = name; this.value = value; }
     }, SillyTavern: { getContext: () => c }, confirm: message => { confirmations.push(message); return true; },
     toastr: { info() {}, warning: message => warnings.push(message) },
+    sessionStorage: { getItem: key => tabStorage.get(key), setItem: (key, value) => tabStorage.set(key, value),
+        removeItem: key => tabStorage.delete(key) },
     localStorage: { ...c.accountStorage, getItem: key => storage.get(key) ?? null },
     fetch: async url => {
         assert.equal(url, '/api/worldinfo/get');
@@ -411,9 +414,25 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.ok(confirmations.some(text => text.includes('Winning updates') && text.includes('Update 2 (2)')));
     assert.ok(modal().tree.some(node => node.textContent.includes('Winning updates') && node.textContent.includes('Update 2 (2)')));
     assert.equal(writes.length, uncertainWrites);
+    const setField = c.SlashCommandParser.commands.setentryfield;
+    const original = setField.callback;
+    setField.callback = async (args, value) => {
+        if (args.field === 'content') throw Error('Interrupted');
+        await original(args, value);
+    };
     find('Apply summary').onclick();
-    await until(() => find('Update summary'));
+    await until(() => find('Resume save'));
+    assert.equal(tabStorage.size, 1);
+    assert.match([...tabStorage.values()][0], /^<npc_update/);
+    assert.doesNotMatch(storage.get(journalKey), /npc_update|Marcus|Synthetic generation/);
+    const createdCount = writes.filter(write => write[0] === 'create').length;
     assert.ok(confirmations.at(-1).includes('Update 2 (2)'));
+    setField.callback = original;
+    find('Resume save').onclick();
+    await until(() => find('Update summary'));
+    assert.equal(tabStorage.size, 0);
+    assert.equal(writes.filter(write => write[0] === 'create').length, createdCount);
+    assert.equal(requests.length, 3);
     assert.equal(data.entries[1].disable, true);
     assert.equal(data.entries[2].disable, true);
     assert.equal(data.entries[4].disable, true);

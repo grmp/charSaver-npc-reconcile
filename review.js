@@ -20,10 +20,26 @@ export function button(parent, label, action, cls = '') {
 
 export function renderSummaryRecovery(main, batch, report, choose) {
     const card = el(main, 'section', '', 'nr-recovery');
-    el(card, 'h3', report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
+    el(card, 'h3', report?.plan || report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
     const writing = batch.items.find(item => item.field);
     if (writing) el(card, 'div', 'Last unconfirmed field · UID ' + writing.uid + ' · ' + writing.field);
-    if (report) {
+    let alternatives = card;
+    if (report?.plan) {
+        const { name, uid, content, remaining, active } = report.plan;
+        el(card, 'p', name + ' · Validated summary available. No model requests needed.');
+        const step = report.plan.allocate ? 'Create and activate the summary'
+            : (active ? 'Summary already active' : 'Finish saving and activate the summary') + ' · UID ' + uid;
+        el(card, 'p', step + '. Originals left to deactivate: ' + remaining.length + '.');
+        const preview = el(card, 'details');
+        el(preview, 'summary', 'Review validated summary');
+        el(preview, 'pre', content);
+        button(card, 'Resume save', () => choose({ type: 'resumeSummary', batch }), 'nr-primary');
+        alternatives = el(card, 'details');
+        el(alternatives, 'summary', 'Other recovery options');
+    } else if (report?.unallocated) {
+        el(card, 'p', report.problem || 'The save stopped before creating an entry. Check the connection and try again.');
+    } else if (report) {
+        if (report.problem) el(card, 'p', report.problem);
         const { uid, state, count, changed } = report;
         el(card, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
         el(card, 'p', changed.length ? (count - changed.length) + ' of ' + count
@@ -33,15 +49,15 @@ export function renderSummaryRecovery(main, batch, report, choose) {
         el(card, 'p', 'The saved state could not be verified. Check again before proceeding.');
     }
     if (report?.canKeep) {
-        el(card, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
-        button(card, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }), 'nr-primary');
+        el(alternatives, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
+        button(alternatives, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }));
     } else {
-        el(card, 'p', 'Reload the page to leave this dialog. Open World Info and select “' + batch.book + '”.');
-        el(card, 'p', report?.stoppedEarly && !report.changed.length && report.state === 'active'
+        el(alternatives, 'p', 'Reload the page to leave this dialog. Open World Info and select “' + batch.book + '”.');
+        el(alternatives, 'p', report?.stoppedEarly && !report.changed.length && report.state === 'active'
             ? 'Inspect UID ' + report.uid + '. If it is the unfinished entry from this attempt, disable only that entry. Leave the originals active.'
             : 'Inspect the listed entries. Make sure the full story is covered by active entries without duplication. If unsure, leave the attempt open.');
-        el(card, 'p', 'Return to NPC Reconcile → Reconciliation history. Acknowledge only after checking the result. This updates local history only.');
-        button(card, 'Acknowledge manual resolution', () => choose({ type: 'resolveSummary', batch }));
+        el(alternatives, 'p', 'Return to NPC Reconcile → Reconciliation history. Acknowledge only after checking the result. This updates local history only.');
+        button(alternatives, 'Acknowledge manual resolution', () => choose({ type: 'resolveSummary', batch }));
     }
     const details = el(card, 'details');
     el(details, 'summary', 'Operation details · ' + batch.time);
