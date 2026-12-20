@@ -7,7 +7,7 @@ import { requestProfile, supportedProfiles } from '../profile-connection.js';
 import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
-    inspectSummaryBatch, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
+    inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
 const block = (timestamp, body = relationships(), name = 'Lena') =>
@@ -772,6 +772,33 @@ test('recover numeric timers stored as text and keep zero timers off', async () 
         assert.equal(entry.disable, false);
         assert.equal(io.stored.entries[1].sticky, sticky);
     }
+});
+
+test('a separately approved copy preserves the inactive entry and rejects changed sources', async () => {
+    const data = fixture();
+    for (const uid of [1, 2]) data.entries[uid].sticky = 4;
+    const prepared = await preparation(data), io = fakeIO(data);
+    io.failWhen = (_, field) => field === 'sticky';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const prior = prepared.batch, entry = io.stored.entries[prior.summaryUid];
+    entry.sticky = 'unexpected';
+    const original = structuredClone(entry);
+    const changed = structuredClone(io.stored);
+    changed.entries[1].comment += 'edit';
+    await assert.rejects(replacementPlan(prior, changed));
+    const plan = await replacementPlan(prior, io.stored);
+    const next = await createSummaryBatch({ book: 'Book' }, plan.group, plan.state, plan.content, plan.template);
+    io.failWhen = null;
+    const create = io.create;
+    io.create = async (...args) => {
+        const result = await create(...args);
+        result.data.entries[result.uid].sticky = io.stored.entries[result.uid].sticky = null;
+        return result;
+    };
+    await applySummary({ ...plan, batch: next, data: io.stored, io });
+    assert.deepEqual(io.stored.entries[prior.summaryUid], original);
+    assert.equal(io.stored.entries[next.summaryUid].content, prepared.content);
+    assert.equal(io.stored.entries[next.summaryUid].disable, false);
 });
 
 test('resume every field boundary before dispatch or after an unacknowledged save without duplicating writes', async () => {

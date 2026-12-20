@@ -4,7 +4,7 @@ import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
-import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
 import { button, el, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
@@ -734,7 +734,8 @@ function start() {
         async function continueSave(batch) {
             const plan = reports.get(batch)?.plan;
             ensure(historyWritable && plan && navigator.locks);
-            const action = plan.allocate ? 'Create and activate the approved summary'
+            const action = plan.replacement ? 'Leave UID ' + plan.uid + ' inactive and create and activate a new copy'
+                : plan.allocate ? 'Create and activate the approved summary'
                 : plan.active ? 'Keep the verified summary active' : 'Finish and activate the approved summary';
             if (!confirm(scopeLabel(scope) + '\n' + action + ' for ' + plan.name + (plan.allocate ? '?' : ' (UID ' + plan.uid + ')?')
                 + (plan.remaining.length ? '\nDeactivate remaining source UIDs ' + plan.remaining.join(', ') : '\nNo sources left to deactivate.')
@@ -750,6 +751,22 @@ function start() {
                     && latest.history.filter(b => b.book === scope.book).at(-1)?.id === batch.id);
                 await task.check();
                 const io = summaryWriter(latest, Boolean(plan.allocate));
+                if (plan.replacement) {
+                    const prior = unresolved[0];
+                    const freshPlan = await replacementPlan(prior, data, checkpoint(prior));
+                    const next = await createSummaryBatch(scope, freshPlan.group, freshPlan.state,
+                        freshPlan.content, freshPlan.template);
+                    await io.check(data, 'createentry');
+                    checkpoint(next, freshPlan.content);
+                    // The first persist in applySummary commits both journal changes together.
+                    prior.status = 'resolved';
+                    latest.history.push(next);
+                    const persist = io.persist;
+                    io.persist = () => { persist(); checkpoint(prior, null); };
+                    const result = await applySummary({ ...freshPlan, batch: next, data, io });
+                    checkpoint(next, null);
+                    return result;
+                }
                 const result = await resumeSummary({ batch: unresolved[0], data, draft: checkpoint(batch), io });
                 checkpoint(batch, null);
                 return result;
@@ -826,6 +843,10 @@ function start() {
                             && log.history.filter(b => b.book === scope.book).at(-1) === batch) {
                             try { report.plan = await summaryContinuation(batch, data, checkpoint(batch)); }
                             catch {
+                                if (report.canKeep && context().SlashCommandParser?.commands?.createentry?.callback) {
+                                    try { report.plan = await replacementPlan(batch, data, checkpoint(batch)); }
+                                    catch { /* Leave manual recovery available. */ }
+                                }
                                 report.problem = data.entries[batch.summaryUid]?.content || checkpoint(batch)
                                     ? 'The saved entry, sources or approval could not be matched. Resume is blocked.'
                                     : 'The approved text is missing. Try the original browser tab before closing this attempt.';

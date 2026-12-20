@@ -250,6 +250,7 @@ function destinationValues(entry, values) {
         const target = values[timer], current = entry[timer];
         if (!Object.hasOwn(values, timer) || target === null || typeof current === 'number') continue;
         if (current !== null && typeof current !== 'string') continue;
+        if (typeof target === 'string') continue;
         ensure(Number.isSafeInteger(target) && target >= 0, 'Unsupported timer value.');
         values[timer] = target === 0 ? (current === null ? null : '') : String(target);
     }
@@ -419,6 +420,30 @@ export async function summaryContinuation(batch, data, draft) {
     if (item.activated) ensure(await hash({ ...entry, disable: false, content, comment: summaryComment(group.name),
         ...destination }) === item.activated);
     return { name: group.name, content, values, remaining, uid, active: Boolean(item.activated && !entry.disable) };
+}
+
+// A fresh copy never reuses or edits the interrupted destination. Rebuild the
+// approved operation from today's active evidence and verify every source.
+export async function replacementPlan(batch, data, draft) {
+    const report = await inspectSummaryBatch(batch, data);
+    ensure(report?.canKeep && !batch.undoStarted && batch.items[0].operation === 'create'
+        && batch.items[0].status === 'writing' && timers.includes(batch.items[0].field),
+        'Only an inactive entry interrupted during timer setup can be replaced.');
+    const content = draft || data.entries[report.uid].content;
+    ensure(content && await hash(content) === batch.contentHash, 'The approved text could not be verified.');
+    const scan = analyze(data, 0), sources = batch.items.slice(1);
+    const group = scan.groups.find(g => g.rows.some(row => row.entry.uid === sources.at(-1).uid));
+    ensure(group && !scan.invalid.length, 'The original NPC could not be identified.');
+    const rows = [...group.summaries, ...group.rows];
+    ensure(canonical(rows.map(row => row.entry.uid)) === canonical(sources.map(source => source.uid)),
+        'The active sources changed. Check World Info.');
+    const state = await approvedState(group, batch);
+    validateSummaryContent(content, state.output, state.winners);
+    const template = activationTemplate(group, state, batch.activationOverride);
+    ensure(template.uid === batch.templateUid && await hash(validateActivation(template.entry)) === batch.templateHash,
+        'The approved activation settings changed.');
+    return { replacement: true, allocate: true, uid: report.uid, remaining: sources.map(s => s.uid),
+        group, state, content, template, name: group.name };
 }
 
 export async function resumeSummary({ batch, data, draft, io }) {

@@ -27,13 +27,15 @@ export function renderSummaryRecovery(main, batch, report, choose) {
     if (report?.plan) {
         const { name, uid, content, remaining, active } = report.plan;
         el(card, 'p', name + ' · Validated summary available. No model requests needed.');
-        const step = report.plan.allocate ? 'Create and activate the summary'
+        const step = report.plan.replacement
+            ? 'Leave UID ' + uid + ' inactive and save the approved text in a new entry'
+            : report.plan.allocate ? 'Create and activate the summary'
             : (active ? 'Summary already active' : 'Finish saving and activate the summary') + ' · UID ' + uid;
         el(card, 'p', step + '. Originals left to deactivate: ' + remaining.length + '.');
         const preview = el(card, 'details');
         el(preview, 'summary', 'Review validated summary');
         el(preview, 'pre', content);
-        button(card, 'Resume save', () => choose({ type: 'resumeSummary', batch }), 'nr-primary');
+        button(card, report.plan.replacement ? 'Save validated copy' : 'Resume save', () => choose({ type: 'resumeSummary', batch }), 'nr-primary');
         alternatives = el(card, 'details');
         el(alternatives, 'summary', 'Other recovery options');
     } else if (report?.unallocated) {
