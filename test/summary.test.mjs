@@ -1099,6 +1099,21 @@ test('uncertainty remains blocking and the independent validator sees all review
     assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
 });
 
+test('only exact current winners must be representable before generation', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('foo;bar'));
+    data.entries[2].content = block(stamp(1), relationships('high'));
+    const g = group(data);
+    const tieId = summaryEvidence(g).state.tieGroups[0].id;
+    const choice = { tieId, counterpart: 'Marcus', property: 'trust', uid: 1 };
+    const blocked = summaryEvidence(g, undefined, [], [choice]);
+    assert.equal(blocked.state, undefined);
+    assert.match(blocked.reason, /Update 1.*semicolon/);
+    assert.ok(summaryEvidence(g, undefined, [], [{ ...choice, uid: 2 }]).state);
+    data.entries[5] = entry(5, block(stamp(2), relationships('changed')));
+    assert.equal(summaryEvidence(group(data), undefined, [], [choice]).state.winners[0].later, true);
+});
+
 test('manual winners are scoped to a tied field, preserve evidence and reject an incorrect draft', () => {
     const data = fixture();
     data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low; role=friend\n- Beliefs= Keep one');

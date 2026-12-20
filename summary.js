@@ -443,6 +443,10 @@ export function summaryEvidence(group, maxChars = DEFAULT_SUMMARY_INPUT_LIMIT, r
     const ties = tieGroupState(group);
     const winners = resolveWinners(group, choices);
     if (!winners) return { reason: 'Invalid or ambiguous winning update. Review the conflict again.' };
+    const invalid = winners.find(winner => !winner.later && /[;=]/.test(winner.value));
+    if (invalid) return { reason: 'Update ' + invalid.uid + ' cannot be copied exactly for '
+        + invalid.counterpart + ' · ' + invalid.property
+        + '. Summary values cannot contain a semicolon or equals sign. Choose another update or clear this choice.' };
     const state = {
         npc: group.name,
         previousSummary: previous ? {
