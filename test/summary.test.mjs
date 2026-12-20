@@ -750,6 +750,30 @@ test('recover a persisted null only for an exact interrupted zero to false conve
     assert.equal(io.calls.filter(call => call[0] === 'create').length, 1);
 });
 
+test('recover numeric timers stored as text and keep zero timers off', async () => {
+    for (const sticky of [0, 7]) {
+        const data = fixture();
+        for (const uid of [1, 2]) Object.assign(data.entries[uid], { sticky, cooldown: 0, delay: 3 });
+        const prepared = await preparation(data), io = fakeIO(data);
+        io.failWhen = (_, field) => field === 'sticky';
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Injected/);
+        const { batch } = prepared, item = batch.items[0], entry = io.stored.entries[item.uid];
+        Object.assign(entry, { sticky: String(sticky), cooldown: null, delay: null });
+        item.beforeWrite = await hash({ ...entry, sticky: null });
+        item.afterWrite = await hash({ ...entry, sticky });
+        const changed = structuredClone(io.stored);
+        changed.entries[item.uid].key.push('unapproved');
+        await assert.rejects(summaryContinuation(batch, changed));
+        io.failWhen = null;
+        await resumeSummary({ batch, data: io.stored, io });
+        assert.equal(entry.sticky, sticky ? '7' : '');
+        assert.equal(entry.cooldown, null);
+        assert.equal(entry.delay, '3');
+        assert.equal(entry.disable, false);
+        assert.equal(io.stored.entries[1].sticky, sticky);
+    }
+});
+
 test('resume every field boundary before dispatch or after an unacknowledged save without duplicating writes', async () => {
     for (const landed of [true, false]) for (let stop = 1; stop <= 7; stop++) {
         const data = fixture(), io = fakeIO(data), prepared = await preparation(data);

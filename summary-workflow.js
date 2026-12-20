@@ -241,7 +241,18 @@ async function allocateSummary(batch, expected, io) {
 
 // World Info coerces command arguments using the destination field's current type.
 // The scanner treats false and zero as off, and true as recursion level one.
+const timers = ['sticky', 'cooldown', 'delay'];
 function destinationValues(entry, values) {
+    values = { ...values };
+    // setentryfield stores text for nullable timers. A literal "0" is truthy
+    // in the timed effect checks, so preserve null or clear an existing string.
+    for (const timer of timers) {
+        const target = values[timer], current = entry[timer];
+        if (!Object.hasOwn(values, timer) || target === null || typeof current === 'number') continue;
+        if (current !== null && typeof current !== 'string') continue;
+        ensure(Number.isSafeInteger(target) && target >= 0, 'Unsupported timer value.');
+        values[timer] = target === 0 ? (current === null ? null : '') : String(target);
+    }
     const field = 'delayUntilRecursion';
     if (!Object.hasOwn(values, field)) return values;
     const current = entry[field], target = values[field];
@@ -394,10 +405,13 @@ export async function summaryContinuation(batch, data, draft) {
     if (!await matchesPartial(item, entry, group.name, content, !batch.baseline)) {
         // Only accept the known conversion failure on an inactive entry. Reconstruct
         // both sides of that single write and require both full-entry hashes.
-        ensure(item.status === 'writing' && item.field === 'delayUntilRecursion' && !item.activated
-            && entry.disable === true && entry.delayUntilRecursion === null && values.delayUntilRecursion === false
-            && await hash({ ...entry, delayUntilRecursion: 0 }) === item.beforeWrite
-            && await hash({ ...entry, delayUntilRecursion: false }) === item.afterWrite);
+        const field = item.field;
+        const timer = timers.includes(field) && Number.isSafeInteger(values[field])
+            && values[field] >= 0 && entry[field] === String(values[field]);
+        const recursion = field === 'delayUntilRecursion' && entry[field] === null && values[field] === false;
+        ensure(item.status === 'writing' && !item.activated && entry.disable === true && (timer || recursion)
+            && await hash({ ...entry, [field]: timer ? null : 0 }) === item.beforeWrite
+            && await hash({ ...entry, [field]: values[field] }) === item.afterWrite);
     }
     if (await hash(entry) === item.fingerprint)
         ensure(!entry.content && !entry.comment && (!entry.key || !entry.key.length));
