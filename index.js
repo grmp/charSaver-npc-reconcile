@@ -1,13 +1,13 @@
 import { isGenerating } from '../../../../script.js';
-import { analyze, canonical, hash, invalidScopes } from './analysis.js';
+import { analyze, canonical, estimate, hash, invalidScopes } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
-import { generateSummary, summaryEvidence, summaryRequestLimit } from './summary.js';
-import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
+import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
 
-import { button, el, renderReview, renderSummaryProposal } from './review.js';
+import { button, el, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -19,6 +19,23 @@ const scopeLabel = s => (s.book || 'No lorebook selected') + ' · ' + s.scope
     + ' — Changes may affect every chat sharing this lorebook.';
 const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
     'Provider tokens (in/out) ' + d.usage.join('/') : 'Usage unavailable');
+
+// Keep only approved output in the tab, separate from the durable operation journal.
+const pendingTexts = new Map();
+function checkpoint(batch, content) {
+    const key = 'npc-reconcile-save:' + context().accountStorage.getItem('npc-reconcile-journal') + ':' + batch.id;
+    if (content === null) {
+        pendingTexts.delete(key);
+        try { sessionStorage.removeItem(key); } catch { /* Tab storage unavailable. */ }
+    } else if (content !== undefined) {
+        pendingTexts.set(key, content);
+        try { sessionStorage.setItem(key, content); }
+        catch { notify('Recovery is available in memory only. Keep this page open until the save finishes.'); }
+    } else {
+        if (pendingTexts.has(key)) return pendingTexts.get(key);
+        try { return sessionStorage.getItem(key); } catch { return null; }
+    }
+}
 
 function start() {
     const c = context();
@@ -362,7 +379,7 @@ function start() {
                     const activityStatus = el(activity, 'div', '', 'nr-help');
                     const reasoningDetails = el(activity, 'details', '', 'nr-reasoning');
                     reasoningDetails.hidden = true;
-                    el(reasoningDetails, 'summary', 'Provider reasoning · post-response, not live');
+                    el(reasoningDetails, 'summary', 'Model thinking');
                     const reasoningText = el(reasoningDetails, 'pre');
                     const main = el(dialog, 'main'), footer = el(dialog, 'footer');
                     dialog.oncancel = event => { event.preventDefault(); cancelTask(); };
@@ -386,7 +403,7 @@ function start() {
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
                     const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
                     const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
-                        + '. Inspect World Info and acknowledge manual resolution in History before writing.' : '';
+                        + '. Open History to check whether the save can resume.' : '';
                     const writable = capable && !unresolved.length;
                     const summaryWritable = Boolean(writable && context().SlashCommandParser?.commands?.createentry?.callback);
                     let current = { task, scan, log, writable, summaryWritable, historyWritable: capable,
@@ -402,6 +419,7 @@ function start() {
                                 try { reviewResult = await review(current); }
                                 catch (error) { outcome ??= error; }
                             }
+                            if (['summary-resolved', 'summary-applied'].includes(reviewResult?.type)) outcome = null;
                             latestLog = journal(context());
                             const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book);
                             resolutionRequired ||= latestUnresolved.length > 0;
@@ -428,8 +446,8 @@ function start() {
                                 continue;
                             }
                             resolutionRequired = true;
-                            reason = [...latestUnresolved.map(batch => 'batch ' + batch.id), evidenceProblem]
-                                .filter(Boolean).join(' · ') + '. Chat remains locked until manual resolution or page reload.';
+                            reason = [latestUnresolved.length ? 'Summary needs review' : '', evidenceProblem]
+                                .filter(Boolean).join(' · ') + '. Chat remains locked until recovery or page reload.';
                         } catch (error) {
                             outcome ??= error;
                             if (!resolutionRequired) throw error;
@@ -464,8 +482,9 @@ function start() {
         reasoningDetails, reasoningText, initialNotice = '' }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
-        let notice = initialNotice, proposal = null, reasoningLogs = [];
-        const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair' };
+        let summaryMode = Boolean(initialNotice);
+        let notice = initialNotice, proposal = null, pendingDraft = null, reasoningLogs = [];
+        const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair', revise: 'Revise' };
         const resetActivity = () => {
             activity.hidden = true;
             activityStatus.textContent = reasoningText.textContent = '';
@@ -473,11 +492,31 @@ function start() {
             reasoningDetails.open = false;
             reasoningLogs = [];
         };
+        let lastThinking = '';
+        const displayThinking = (base, reasoning, live) => {
+            // Answer tokens often repeat the same cumulative reasoning snapshot.
+            if (!reasoning || reasoning === lastThinking || !reasoning.trim()) return;
+            lastThinking = reasoning;
+            const text = [...reasoningLogs, base + '\n' + reasoning].join('\n\n');
+            const follow = reasoningText.scrollHeight - reasoningText.clientHeight - reasoningText.scrollTop < 24;
+            if (reasoningDetails.hidden) reasoningDetails.open = live;
+            reasoningDetails.hidden = false;
+            reasoningText.textContent = text;
+            if (follow && reasoningDetails.open) reasoningText.scrollTop = reasoningText.scrollHeight;
+        };
         const showSummaryProgress = (event, npc) => {
             const base = (stageNames[event.stage] || event.stage)
                 + ' · request ' + event.request + '/' + event.maxRequests;
             activity.hidden = false;
+            if (event.status === 'streaming') {
+                activityStatus.textContent = event.characters
+                    ? 'Receiving response · ' + event.characters + ' characters'
+                    : event.reasoning ? 'Thinking…' : 'Waiting for model output…';
+                displayThinking(base, event.reasoning, true);
+                return;
+            }
             if (event.status === 'running') {
+                lastThinking = '';
                 progress.hidden = false;
                 progress.max = event.maxRequests;
                 progress.removeAttribute('value');
@@ -499,19 +538,20 @@ function start() {
             activityStatus.textContent = base + ' · complete' + (meta ? ' · ' + meta : '');
             label.textContent = activityStatus.textContent + ' · ' + npc;
             if (event.reasoning?.trim()) {
+                displayThinking(base, event.reasoning, false);
                 reasoningLogs.push(base + '\n' + event.reasoning);
-                reasoningText.textContent = reasoningLogs.join('\n\n');
-                reasoningDetails.hidden = false;
             }
         };
         function step(current) {
             steps.replaceChildren();
             if (historyMode) return;
+            if (summaryMode) current = proposal ? 2 : 1;
             if (current === 3) {
                 el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
                 return;
             }
-            ['Local scan','Assessment','Select & confirm'].forEach((name,i) => {
+            const stages = summaryMode ? ['Scan', 'Draft & validate', 'Review & apply'] : ['Scan','Assess updates','Select & confirm'];
+            stages.forEach((name,i) => {
                 const node = el(steps,'span',(i < current ? '✓' : i+1) + '  ' + name,
                     i < current ? 'nr-done' : i === current ? 'nr-active' : '');
                 if (i === current) node.setAttribute('aria-current','step');
@@ -521,7 +561,17 @@ function start() {
         const selected = new Set();
         const writeNotice = blockedReason ? ' · ' + blockedReason
             : writable ? '' : ' · Review only. Import monitoring, storage, lock or field command unavailable.';
+        async function savedStateMatches() {
+            try {
+                await task.check();
+                const cachedBook = await context().loadWorldInfo(scope.book);
+                task.guard();
+                return canonical(cachedBook) === canonical(data);
+            } catch { return false; }
+        }
+        const reports = new Map();
         const action = () => new Promise(resolve => {
+            if (signal.aborted) return resolve('close');
             const stop = () => resolve('close');
             const choose = value => {
                 signal.removeEventListener('abort', stop);
@@ -529,6 +579,7 @@ function start() {
             };
             signal.addEventListener('abort', stop, { once: true });
             main.replaceChildren(); footer.replaceChildren();
+            main.scrollTop = 0;
             progress.value = 0;
             progress.hidden = true;
             step(scan.groups.some(g=>g.candidates.some(eligible)) ? 2 : pending().some(([,rows])=>rows.length) ? 1 : 3);
@@ -538,6 +589,14 @@ function start() {
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
                 const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
                 if (!batches.length) el(main, 'p', 'No operations recorded for this lorebook in this browser.');
+                if (unresolved.length) {
+                    label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
+                    activity.hidden = true;
+                    for (const batch of [...unresolved].reverse())
+                        renderSummaryRecovery(main, batch, reports.get(batch), choose);
+                    button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
+                    return;
+                }
                 const last = batches.find(b => b.items.some(i => i.status === 'verified'));
                 if (last) button(footer, 'Undo last reconciliation', () => choose(last)).disabled
                     = !historyWritable || Boolean(blockedReason);
@@ -548,10 +607,8 @@ function start() {
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
                     if (batch.status === 'interrupted')
                         el(main, 'p', 'Interrupted batch. Inspect every UID in World Info before retrying; verified entries can be restored below.');
-                    if (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status)))
+                    if (batch.status !== 'resolved' && (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status))))
                         el(main, 'p', 'Unresolved or unconfirmed change. Inspect these UIDs in World Info. Automatic restoration is blocked.');
-                    if (unresolved.includes(batch)) button(main, 'Acknowledge manual resolution',
-                        () => choose({ type: 'resolveSummary', batch }));
                     button(main, batch.kind === 'summary' ? 'Undo summary compaction' : 'Restore verified entries',
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
                             || !batch.items.some(i => i.status === 'verified');
@@ -569,8 +626,9 @@ function start() {
             }
             if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
                 state: proposal.state, result: proposal.result, template: proposal.template, choose });
+            else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
-                summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
+                summaryMode, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
                 summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason });
             notice = '';
         });
@@ -625,11 +683,12 @@ function start() {
                 + ' entries ready for confirmation.';
             if (!selected.size) notice = 'Automatic assessment checks finished. No selected entries passed.';
         }
-        async function compact(group, activationOverride = null, rawOverrides = []) {
+        const winnerNotice = state => state.winners?.length ? '\nWinning updates for this summary only\n' + winnerText(state) : '';
+        async function compact(group, activationOverride = null, rawOverrides = [], winners = []) {
             ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
                 'Resolve the unresolved summary batch in History before generating another summary.');
             group = summaryGroup(analyze(task.data, settings.recent), group.name);
-            const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides);
+            const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides, winners);
             ensure(!built.reason, built.reason || 'Summary evidence unavailable');
             ensure(summaryConfigured(), 'Set up a summary connection profile first.');
             const template = activationTemplate(group, built.state, activationOverride);
@@ -646,30 +705,45 @@ function start() {
                     + '\nSelected ' + targets
                     + '\nThe blocks will not be treated as parsed facts. Source text and normal assessment/deactivation protections remain unchanged. Other blockers remain active.')) return;
             }
+            const coverageTokens = estimate(JSON.stringify(built.state.coverageIds.map(id =>
+                ({ id, disposition: 'preserved', reason: '' }))));
+            const budgetWarning = coverageTokens > settings.summaryTokens / 2
+                ? '\nThe source list alone may take about ' + coverageTokens + ' of ' + settings.summaryTokens
+                    + ' output tokens. Consider increasing Summary max output tokens before starting.'
+                : '';
             if (!confirm('Generate and independently validate a summary for ' + group.name + ' with up to '
-                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.')) return;
+                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.' + winnerNotice(built.state) + budgetWarning)) return;
+            await runDraft({ group, state: built.state, template, rawOverrides: approvedRaw, maxTokens: settings.summaryTokens });
+        }
+        async function runDraft(context) {
+            const { group, state, retry, maxTokens } = context;
             step(1);
             resetActivity();
             activity.hidden = false;
             activityStatus.textContent = 'Preparing summary request · ' + group.name;
             progress.hidden = false;
-            progress.max = 2;
             progress.removeAttribute('value');
             label.textContent = 'Preparing summary · ' + group.name;
-            const service = await getProfileService();
+            const config = { service: await getProfileService(), profileId: settings.summaryProfile,
+                maxTokens, timeout: settings.summaryTimeout, extractData: false };
+            const onProgress = event => showSummaryProgress(event, group.name);
             let result, declineNotice = '';
             try {
-                result = await generateSummary(built.state, { service, profileId: settings.summaryProfile,
-                    maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false },
-                signal, requestProfile, async error => {
-                    const approved = confirm('The model returned an invalid npc_update: ' + error.message
-                        + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
-                        + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
-                    if (!approved) declineNotice = error.message;
-                    return approved;
-                }, event => showSummaryProgress(event, group.name));
+                result = retry ? await retrySummary(state, retry, config, signal, requestProfile, onProgress)
+                    : await generateSummary(state, config, signal, requestProfile, async error => {
+                        const approved = confirm('The model returned an invalid npc_update: ' + error.message
+                            + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
+                            + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
+                        if (!approved) declineNotice = error.message;
+                        return approved;
+                    }, onProgress);
             } catch (error) {
                 if (error.name === 'AbortError') throw error;
+                if (error.retry || retry) {
+                    pendingDraft = { ...context, retry: error.retry ?? retry, failure: error.retry ? '' : error.message };
+                    activity.hidden = true;
+                    return;
+                }
                 error.summaryGeneration = true;
                 throw error;
             }
@@ -680,9 +754,64 @@ function start() {
                 return;
             }
             progress.value = progress.max;
+            reasoningDetails.open = false;
             await task.check();
-            proposal = { group, state: built.state, result, template, rawOverrides: approvedRaw };
+            pendingDraft = null;
+            proposal = { group, state, result, template: context.template, rawOverrides: context.rawOverrides };
             notice = 'Summary validated. Review the diff before applying.';
+        }
+        function summaryWriter(journalLog, creating) {
+            task.writing = true;
+            task.creating = creating;
+            const io = hostIO({ context, scope, guard: task.guard, persist: journalLog.persist,
+                verifyTimeout: settings.verifyTimeout,
+                expect: expected => { task.expected = canonical(expected); },
+                created: stored => { task.creating = false; task.expected = canonical(stored); },
+                progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
+            io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
+            return io;
+        }
+        async function continueSave(batch) {
+            const plan = reports.get(batch)?.plan;
+            ensure(historyWritable && plan && navigator.locks);
+            const action = plan.replacement ? 'Leave UID ' + plan.uid + ' inactive and create and activate a new copy'
+                : plan.allocate ? 'Create and activate the approved summary'
+                : plan.active ? 'Keep the verified summary active' : 'Finish and activate the approved summary';
+            if (!confirm(scopeLabel(scope) + '\n' + action + ' for ' + plan.name + (plan.allocate ? '?' : ' (UID ' + plan.uid + ')?')
+                + (plan.remaining.length ? '\nDeactivate remaining source UIDs ' + plan.remaining.join(', ') : '\nNo sources left to deactivate.')
+                + '\nNo model requests. Confirm no other session or editor is writing this book.')) return false;
+            progress.hidden = false;
+            progress.max = plan.remaining.length + 6;
+            progress.value = 0;
+            const saved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
+                ensure(lock, 'Another tab is reconciling this book.');
+                const latest = journal(context());
+                const unresolved = unresolvedSummaryBatches(latest.history, scope.book);
+                ensure(unresolved.length === 1 && canonical(unresolved[0]) === canonical(batch)
+                    && latest.history.filter(b => b.book === scope.book).at(-1)?.id === batch.id);
+                await task.check();
+                const io = summaryWriter(latest, Boolean(plan.allocate));
+                if (plan.replacement) {
+                    const prior = unresolved[0];
+                    const freshPlan = await replacementPlan(prior, data, checkpoint(prior));
+                    const next = await createSummaryBatch(scope, freshPlan.group, freshPlan.state,
+                        freshPlan.content, freshPlan.template);
+                    await io.check(data, 'createentry');
+                    checkpoint(next, freshPlan.content);
+                    // The first persist in applySummary commits both journal changes together.
+                    prior.status = 'resolved';
+                    latest.history.push(next);
+                    const persist = io.persist;
+                    io.persist = () => { persist(); checkpoint(prior, null); };
+                    const result = await applySummary({ ...freshPlan, batch: next, data, io });
+                    checkpoint(next, null);
+                    return result;
+                }
+                const result = await resumeSummary({ batch: unresolved[0], data, draft: checkpoint(batch), io });
+                checkpoint(batch, null);
+                return result;
+            });
+            return { type: 'summary-applied', name: plan.name, uid: saved.uid };
         }
         async function applyProposal() {
             ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
@@ -705,8 +834,9 @@ function start() {
                 : 'Activation settings are copied from UID ' + template.uid + '.';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
                 + activationText + ' Estimated new summary size ~'
-                + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText;
+                + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
+                + '\nThe approved text will be kept in this tab for recovery until the save finishes or you close the attempt.'
                 + '\nConfirm no other session or editor is writing this book.')) return false;
             progress.hidden = false;
             progress.max = sourceUids.length + 6;
@@ -717,7 +847,7 @@ function start() {
                 await task.check();
                 const currentScan = analyze(task.data, settings.recent);
                 const current = summaryGroup(currentScan, group.name);
-                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides);
+                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides, state.winners);
                 ensure(!rebuilt.reason, rebuilt.reason || 'Summary evidence unavailable');
                 ensure(canonical(rebuilt.rawOverrides ?? []) === canonical(rawOverrides),
                     'Summary raw override changed. Generate and approve again.');
@@ -731,16 +861,11 @@ function start() {
                 'Summary activation template changed. Generate and approve again.');
                 const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);
                 log.history.push(batch);
-                task.writing = true;
-                task.creating = true;
-                const io = hostIO({ context, scope, guard: task.guard, persist: log.persist,
-                    verifyTimeout: settings.verifyTimeout,
-                    expect: expected => { task.expected = canonical(expected); },
-                    created: stored => { task.creating = false; task.expected = canonical(stored); },
-                    progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
-                io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
+                checkpoint(batch, result.content);
+                const io = summaryWriter(log, true);
                 const applied = await applySummary({ batch, name: current.name, state: rebuilt.state,
                     content: result.content, template: currentTemplate, data: task.data, io });
+                checkpoint(batch, null);
                 newUid = applied.uid;
             });
             notify('Summary compaction complete · UID ' + newUid);
@@ -748,14 +873,47 @@ function start() {
         }
         while (!signal.aborted) {
             task.guard();
+            if (historyMode && !reports.size) {
+                const batches = unresolvedSummaryBatches(log?.history || [], scope.book);
+                if (batches.length && await savedStateMatches()) {
+                    for (const batch of batches) {
+                        const report = batch.awaitingCreate ? { unallocated: true } : await inspectSummaryBatch(batch, data);
+                        if (report && historyWritable && batches.length === 1
+                            && (!batch.awaitingCreate || context().SlashCommandParser?.commands?.createentry?.callback)
+                            && log.history.filter(b => b.book === scope.book).at(-1) === batch) {
+                            try { report.plan = await summaryContinuation(batch, data, checkpoint(batch)); }
+                            catch {
+                                if (report.canKeep && context().SlashCommandParser?.commands?.createentry?.callback) {
+                                    try { report.plan = await replacementPlan(batch, data, checkpoint(batch)); }
+                                    catch { /* Leave manual recovery available. */ }
+                                }
+                                report.problem = data.entries[batch.summaryUid]?.content || checkpoint(batch)
+                                    ? 'The saved entry, sources or approval could not be matched. Resume is blocked.'
+                                    : 'The approved text is missing. Try the original browser tab before closing this attempt.';
+                            }
+                        }
+                        reports.set(batch, report);
+                    }
+                }
+            }
             const choice = await action();
+            if (choice === 'refreshHistory') return;
             if (choice === 'close') return;
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
+                if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }
+                if (choice?.type === 'resumeSummary') {
+                    const result = await continueSave(choice.batch);
+                    if (result) return result;
+                    continue;
+                }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
-                    if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
+                    if (choice.keep) {
+                        if (!confirm('Keep all originals active and leave UID ' + batch.summaryUid
+                            + ' inactive? This closes the attempt and discards the saved draft in this tab. No lorebook changes or model requests.')) continue;
+                    } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? This ends recovery and discards the saved draft in this tab. Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
                         + batch.items.map(item => item.uid).join(', '))) continue;
                     ensure(navigator.locks, 'Resolution lock unavailable');
                     const resolved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
@@ -765,16 +923,52 @@ function start() {
                             && candidate.book === scope.book);
                         ensure(current?.status === batch.status && canonical(current.items) === canonical(batch.items),
                             'Summary batch changed. Review it again before resolution.');
+                        if (choice.keep) {
+                            if (!(await inspectSummaryBatch(current, data))?.canKeep || !await savedStateMatches())
+                                return 'refresh';
+                            task.guard();
+                        }
                         resolveSummaryBatch(current, latest);
+                        checkpoint(current, null);
                         return true;
                     });
+                    if (resolved === 'refresh') { notify('Saved state changed. Check the entries again.'); return; }
                     if (!resolved) { notify('Another tab is writing this book. Resolution was not acknowledged.'); continue; }
-                    notify('Manual resolution acknowledged. Run a fresh scan before writing.');
-                    return;
+                    notify('History updated. Run a fresh scan before writing.');
+                    return { type: 'summary-resolved' };
+                }
+                if (choice === 'discardDraft' && pendingDraft) {
+                    pendingDraft = null;
+                    continue;
+                }
+                if (choice?.type === 'retrySummary' && pendingDraft) {
+                    const { maxTokens } = choice;
+                    ensure(Number.isSafeInteger(maxTokens) && maxTokens > 0 && maxTokens <= 128000,
+                        'Invalid output limit');
+                    const revise = pendingDraft.retry.action !== 'validate';
+                    const question = pendingDraft.retry.action === 'clarify'
+                        ? 'Send the draft, questions, highlighted references and all original NPC evidence for revision and independent validation? Up to 2 paid requests. Unresolved conflicts still block Apply.'
+                        : revise
+                        ? 'Send the draft, issues and original NPC evidence for revision and independent validation? Up to 2 paid requests.'
+                        : 'Send the existing draft and original NPC evidence for validation only? 1 paid request.';
+                    const rebuilt = summaryEvidence(pendingDraft.group, settings.summaryInputLimit,
+                        pendingDraft.rawOverrides, choice.winners);
+                    if (rebuilt.reason) {
+                        pendingDraft.failure = rebuilt.reason;
+                        continue;
+                    }
+                    if (!revise) ensure(canonical(rebuilt.state) === canonical(pendingDraft.state),
+                        'Changed winners require a revised draft.');
+                    pendingDraft.maxTokens = maxTokens;
+                    if (!confirm(question + winnerNotice(rebuilt.state) + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
+                    ensure(!unresolvedSummaryBatches(log.history, scope.book).length, 'Resolve the unresolved summary batch first.');
+                    await task.check();
+                    await runDraft({ ...pendingDraft, state: rebuilt.state, maxTokens });
+                    continue;
                 }
                 if (choice?.type === 'summary') {
                     try {
-                        await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
+                        await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? [], choice.winners);
                     } catch (error) {
                         if (!error.summaryGeneration) throw error;
                         proposal = null;

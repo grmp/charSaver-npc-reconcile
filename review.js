@@ -1,6 +1,6 @@
 import { estimate, invalidScopes } from './analysis.js';
 import { scoreFailures } from './decision.js';
-import { DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence } from './summary.js';
+import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 
@@ -18,7 +18,56 @@ export function button(parent, label, action, cls = '') {
     return b;
 }
 
-const states = { ready: 'Eligible', pending: 'Needs assessment', protected: 'Protected', all: 'All entries' };
+export function renderSummaryRecovery(main, batch, report, choose) {
+    const card = el(main, 'section', '', 'nr-recovery');
+    el(card, 'h3', report?.plan || report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
+    const writing = batch.items.find(item => item.field);
+    if (writing) el(card, 'div', 'Last unconfirmed field · UID ' + writing.uid + ' · ' + writing.field);
+    let alternatives = card;
+    if (report?.plan) {
+        const { name, uid, content, remaining, active } = report.plan;
+        el(card, 'p', name + ' · Validated summary available. No model requests needed.');
+        const step = report.plan.replacement
+            ? 'Leave UID ' + uid + ' inactive and save the approved text in a new entry'
+            : report.plan.allocate ? 'Create and activate the summary'
+            : (active ? 'Summary already active' : 'Finish saving and activate the summary') + ' · UID ' + uid;
+        el(card, 'p', step + '. Originals left to deactivate: ' + remaining.length + '.');
+        const preview = el(card, 'details');
+        el(preview, 'summary', 'Review validated summary');
+        el(preview, 'pre', content);
+        button(card, report.plan.replacement ? 'Save validated copy' : 'Resume save', () => choose({ type: 'resumeSummary', batch }), 'nr-primary');
+        alternatives = el(card, 'details');
+        el(alternatives, 'summary', 'Other recovery options');
+    } else if (report?.unallocated) {
+        el(card, 'p', report.problem || 'The save stopped before creating an entry. Check the connection and try again.');
+    } else if (report) {
+        if (report.problem) el(card, 'p', report.problem);
+        const { uid, state, count, changed } = report;
+        el(card, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
+        el(card, 'p', changed.length ? (count - changed.length) + ' of ' + count
+            + ' originals are active and unchanged. Check these originals in World Info (changed, inactive or missing) · '
+            + changed.join(', ') : 'All ' + count + ' originals are active and unchanged.');
+    } else {
+        el(card, 'p', 'The saved state could not be verified. Check again before proceeding.');
+    }
+    if (report?.canKeep) {
+        el(alternatives, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
+        button(alternatives, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }));
+    } else {
+        el(alternatives, 'p', 'Reload the page to leave this dialog. Open World Info and select “' + batch.book + '”.');
+        el(alternatives, 'p', report?.stoppedEarly && !report.changed.length && report.state === 'active'
+            ? 'Inspect UID ' + report.uid + '. If it is the unfinished entry from this attempt, disable only that entry. Leave the originals active.'
+            : 'Inspect the listed entries. Make sure the full story is covered by active entries without duplication. If unsure, leave the attempt open.');
+        el(alternatives, 'p', 'Return to NPC Reconcile → Reconciliation history. Acknowledge only after checking the result. This updates local history only.');
+        button(alternatives, 'Acknowledge manual resolution', () => choose({ type: 'resolveSummary', batch }));
+    }
+    const details = el(card, 'details');
+    el(details, 'summary', 'Operation details · ' + batch.time);
+    el(details, 'small', batch.id);
+    for (const item of batch.items) el(details, 'div', 'UID ' + item.uid + ' · ' + item.operation + ' · ' + item.status);
+}
+
+const states = { ready: 'Eligible', pending: 'To assess', protected: 'Protected', all: 'All' };
 const reasons = {
     fullySuperseded: 'Assessment could not confirm full replacement',
     uniqueInformation: 'May contain unique lasting information',
@@ -118,7 +167,7 @@ function evidence(details, row, usage, protectionLines = []) {
     el(original, 'small', 'Original update');
     el(original, 'pre', row.entry.content);
     const replacements = el(pair, 'div');
-    el(replacements, 'small', 'Surviving evidence');
+    el(replacements, 'small', 'What stays active');
     if (!row.replacements.length) el(replacements, 'p', 'No verified replacement.');
     for (const {from,to} of row.replacements) {
         const fact = el(replacements, 'div', '', 'nr-fact');
@@ -139,11 +188,153 @@ function evidence(details, row, usage, protectionLines = []) {
 }
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
-    summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
+    summaryMode = false, summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
     summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '' }) {
     if (notice) {
         const panel = el(main, 'div', notice, 'nr-reason nr-persistent-notice');
         panel.setAttribute('role', 'status');
+    }
+    if (summaryEnabled) {
+        const modes = el(main, 'div', '', 'nr-modes');
+        for (const [mode, title] of [[false, 'Review updates'], [true, 'NPC summaries']]) {
+            const tab = button(modes, title, () => {
+                if (summaryMode !== mode) choose({ type: 'mode', summaryMode: mode });
+            });
+            tab.setAttribute('aria-pressed', String(mode === summaryMode));
+        }
+    }
+    if (summaryEnabled && summaryMode) {
+        label.textContent = writeBlocked || (!summaryWritable ? 'Review only. Summary writes are unavailable.'
+            : !summaryConfigured ? 'Set up a summary connection to create drafts.'
+            : 'Choose an NPC to draft a summary. Review it before applying any changes.');
+        button(footer, 'History', () => choose('history'));
+        const section = el(main, 'section', '', 'nr-summary-section');
+        el(section, 'h3', 'Combine updates by NPC');
+        el(section, 'p', 'Applying a summary replaces all active updates for that NPC, including protected updates and any previous summary. The originals are deactivated, never deleted.', 'nr-help');
+        el(section, 'p', 'Up to 2 paid requests per draft for generation and validation. Repairs require separate approval.', 'nr-cost');
+        if (!summaryConfigured) button(section, 'Set up summary connection', () => choose('summarySetup'), 'nr-primary');
+        if (!scan.groups.length) el(section, 'p', 'No NPCs found in this lorebook.');
+        const inactive = scan.groups.filter(group => !group.rows.length);
+        const archive = document.createElement('details');
+        archive.hidden = !inactive.length;
+        el(archive, 'summary', 'No new updates (' + inactive.length + ')');
+        const identityProblem = summaryIdentityProblem(scan);
+        if (identityProblem) el(section, 'div', identityProblem, 'nr-reason');
+        for (const group of scan.groups) {
+            const built = summaryEvidence(group, summaryInputLimit);
+            let template, activationError = '';
+            let sources = [], conflictFields = [];
+            try {
+                sources = activationSources(group);
+                conflictFields = activationConflictFields(group);
+            } catch (error) {
+                activationError = error.message;
+                sources = []; conflictFields = [];
+            }
+            if (!identityProblem && !built.reason && !activationError) {
+                try { template = activationTemplate(group, built.state); }
+                catch (error) { activationError = error.message; }
+            }
+            const row = el(group.rows.length ? section : archive, 'div', '', 'nr-summary-row');
+            const info = el(row, 'div');
+            el(info, 'strong', group.name);
+            const previous = group.summaries[0];
+            el(info, 'div', group.rows.length + (group.rows.length === 1 ? ' active update' : ' active updates')
+                + (previous ? ' · Includes existing summary' : ''), 'nr-help');
+            const rawTargets = malformedRawTargets(group);
+            const action = button(row, previous ? 'Update summary' : 'Create summary',
+                () => choose({ type: 'summary', group, activationOverride: selectedActivation(), rawOverrides: selectedRaw(), winners }), 'nr-primary');
+            action.hidden = !group.rows.length || !summaryConfigured;
+            const winners = [];
+            showConflicts(row, built.state ?? group, winners, false, () => refreshOverrides());
+            const overrideReason = el(row, 'div', '', 'nr-reason');
+            const options = el(row, 'details', '', 'nr-options');
+            options.hidden = !group.rows.length;
+            el(options, 'summary', (activationError && conflictFields.length) || rawTargets.length
+                ? 'Review settings and sources' : 'Sources and advanced settings');
+
+            if (template) el(options, 'div', 'Activation template UID ' + template.uid
+                + (template.policy ? ' · Keys merged · Role from '
+                    + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update') : ''), 'nr-help');
+            let activationSelector = null;
+            const rawBoxes = [];
+            const selectedActivation = () => {
+                if (!activationSelector?.value) return null;
+                const uid = Number(activationSelector.value);
+                return Number.isSafeInteger(uid) ? { kind: 'activation-template', uid, confirmed: true } : null;
+            };
+            const selectedRaw = () => rawBoxes.filter(box => box.checked).map(box => ({
+                kind: 'malformed-raw', uid: box.rawTarget.uid, blockId: box.rawTarget.blockId,
+                confirmed: true, issues: structuredClone(box.rawTarget.issues),
+            }));
+            const refreshOverrides = () => {
+                const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
+                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides, winners);
+                let previewReason = identityProblem || preview.reason || '';
+                if (!previewReason) {
+                    try { activationTemplate(group, preview.state, activationOverride); }
+                    catch (error) { previewReason = error.message; }
+                }
+                const unavailable = !summaryWritable || !summaryConfigured || Boolean(writeBlocked);
+                action.disabled = unavailable || Boolean(previewReason || (activationError && !sources.length));
+                const override = activationOverride || rawOverrides.length;
+                action.textContent = override ? 'Draft with selected settings' : previous ? 'Update summary' : 'Create summary';
+                overrideReason.textContent = previewReason === 'Conflicting activation settings across summary sources'
+                    ? 'Updates use different activation settings. Choose a source below to use its settings.'
+                    : previewReason || (sources.length ? '' : activationError);
+                overrideReason.hidden = !group.rows.length || !overrideReason.textContent || Boolean(identityProblem);
+            };
+            if (conflictFields.length) {
+                const override = el(options, 'div', '', 'nr-summary-override');
+                el(override, 'div', 'Settings that differ: ' + conflictFields.join(', '), 'nr-help');
+                activationSelector = el(override, 'select', '', 'text_pole');
+                activationSelector.setAttribute('aria-label', 'Activation template for ' + group.name);
+                const placeholder = el(activationSelector, 'option', 'Choose a source for activation settings');
+                placeholder.value = '';
+                for (const source of sources) {
+                    const title = source.row === previous ? 'Current summary'
+                        : source.row.blocks?.[0]?.timestamp?.replace('T', ' ') || 'Update';
+                    const option = el(activationSelector, 'option', title + ' · UID ' + source.uid);
+                    option.value = String(source.uid);
+                }
+                activationSelector.value = '';
+                const settings = el(override, 'div', '', 'nr-help');
+                activationSelector.onchange = () => {
+                    const source = sources.find(item => String(item.uid) === activationSelector.value);
+                    settings.textContent = source ? conflictFields.map(field =>
+                        field + ' = ' + (JSON.stringify(source.values[field]) ?? 'default')).join(' · ') : '';
+                    refreshOverrides();
+                };
+                el(override, 'p', 'Only the new summary will use these settings. Source settings stay unchanged.', 'nr-help');
+            }
+            if (rawTargets.length) {
+                const override = el(options, 'div', '', 'nr-summary-override');
+                el(override, 'div', 'Malformed relationship blocks:', 'nr-reason');
+                for (const target of rawTargets) {
+                    const label = el(override, 'label', '', 'nr-help');
+                    const box = el(label, 'input');
+                    box.type = 'checkbox';
+                    box.value = target.blockId;
+                    box.rawTarget = target;
+                    box.onchange = refreshOverrides;
+                    rawBoxes.push(box);
+                    el(label, 'span', ' UID ' + target.uid + ' · Block ' + target.blockId
+                        + ' · ' + target.issues.length + ' malformed issue(s)');
+                }
+                el(override, 'p', 'Include checked blocks as original text only. These choices combine with your activation settings. Regular update protections stay in place.', 'nr-help');
+            }
+            const sourcesPanel = el(options, 'details');
+            el(sourcesPanel, 'summary', 'Source IDs');
+            el(sourcesPanel, 'div', group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
+            refreshOverrides();
+            if (previous) {
+                const details = el(row, 'details');
+                el(details, 'summary', 'Current summary');
+                el(details, 'pre', previous.entry.content);
+            }
+        }
+        section.append(archive);
+        return;
     }
     const invalid = invalidScopes(scan);
     const displayInvalid = (row, scope) => ({ ...row,
@@ -162,130 +353,13 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     const pending = entries.filter(e => e.state === 'pending');
     const canAssess = groups.some(g => g.candidates?.length);
     const checks = [];
-    let filter = 'all';
-    const guidance = writeBlocked || (!writable ? 'Review only. Import monitoring, storage, lock or field command unavailable.'
-        : notice || (!entries.length ? 'No active NPC updates found. Check the selected lorebook.'
-        : pending.length && !configured ? 'Set up assessment to check candidates. You can inspect the local scan now.'
-        : ready.length ? 'Select eligible updates. Expand a row to compare the original with its replacement.'
-        : pending.length ? 'Scan complete. Check the highlighted updates with the assessment model before selecting them.'
-        : 'No entries are eligible. Each protected update shows why it was kept.'));
-    if (summaryEnabled) {
-        const section = el(main, 'section', '', 'nr-summary-section');
-        el(section, 'h3', 'Summary compaction');
-        el(section, 'p', 'Merge any active summary and every active regular update. Generation and validation require two paid requests per NPC; writes need separate confirmation.', 'nr-help');
-        const identityProblem = summaryIdentityProblem(scan);
-        if (identityProblem) el(section, 'div', identityProblem, 'nr-reason');
-        for (const group of scan.groups) {
-            const built = summaryEvidence(group, summaryInputLimit);
-            let template, reason = identityProblem || built.reason, activationError = '';
-            let sources = [], conflictFields = [];
-            try {
-                sources = activationSources(group);
-                conflictFields = activationConflictFields(group);
-            } catch (error) {
-                activationError = error.message;
-                sources = []; conflictFields = [];
-            }
-            if (!reason && !activationError) {
-                try { template = activationTemplate(group, built.state); }
-                catch (error) { activationError = reason = error.message; }
-            }
-            const row = el(section, 'div', '', 'nr-summary-row');
-            const info = el(row, 'div');
-            el(info, 'strong', group.name);
-            const previous = group.summaries[0];
-            el(info, 'div', group.rows.length + ' active update entries · '
-                + (previous ? 'Summary UID ' + previous.entry.uid : 'No active summary'), 'nr-help');
-            el(info, 'div', 'Source UIDs ' + group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
-            if (template) el(info, 'div', 'Activation template UID ' + template.uid
-                + (template.policy ? ' · Keys merged · Role from '
-                    + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update') : ''), 'nr-help');
-            if (reason) el(info, 'div', reason, 'nr-reason');
-            if (activationError && activationError !== reason)
-                el(info, 'div', activationError, 'nr-reason');
-            const action = button(row, previous ? 'Update summary' : 'Create summary',
-                () => choose({ type: 'summary', group }), 'nr-primary');
-            action.disabled = !summaryWritable || !summaryConfigured
-                || Boolean(reason || activationError) || Boolean(writeBlocked);
-            let activationSelector = null, activationOverwrite = null, rawOverwrite = null;
-            const rawBoxes = [], overrideReason = el(row, 'div', '', 'nr-reason');
-            overrideReason.hidden = true;
-            const selectedActivation = () => {
-                if (!activationSelector?.value) return null;
-                const uid = Number(activationSelector.value);
-                return Number.isSafeInteger(uid) ? { kind: 'activation-template', uid, confirmed: true } : null;
-            };
-            const selectedRaw = () => rawBoxes.filter(box => box.checked).map(box => ({
-                kind: 'malformed-raw', uid: box.rawTarget.uid, blockId: box.rawTarget.blockId,
-                confirmed: true, issues: structuredClone(box.rawTarget.issues),
-            }));
-            const chooseOverrides = () => {
-                const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
-                if (!activationOverride && !rawOverrides.length) return;
-                choose({ type: 'summary', group, activationOverride, rawOverrides });
-            };
-            const refreshOverrides = () => {
-                const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
-                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides);
-                let previewReason = identityProblem || preview.reason || '';
-                if (!previewReason) {
-                    try { activationTemplate(group, preview.state, activationOverride); }
-                    catch (error) { previewReason = error.message; }
-                }
-                const unavailable = !summaryWritable || !summaryConfigured || Boolean(writeBlocked);
-                if (activationOverwrite)
-                    activationOverwrite.disabled = unavailable || !activationOverride || Boolean(previewReason);
-                if (rawOverwrite)
-                    rawOverwrite.disabled = unavailable || !rawOverrides.length || Boolean(previewReason);
-                overrideReason.textContent = (activationOverride || rawOverrides.length) && previewReason
-                    ? previewReason : '';
-                overrideReason.hidden = !overrideReason.textContent;
-            };
-            if (conflictFields.length) {
-                const override = el(row, 'div', '', 'nr-summary-override');
-                el(override, 'div', 'Activation differences · automatic key union/'
-                    + (previous ? 'previous-summary role' : 'latest role') + ' · optional override: '
-                    + conflictFields.join(', '), 'nr-help');
-                activationSelector = el(override, 'select', '', 'text_pole');
-                activationSelector.setAttribute('aria-label', 'Activation template for ' + group.name);
-                const placeholder = el(activationSelector, 'option', 'Select template UID');
-                placeholder.value = '';
-                for (const source of sources) {
-                    const option = el(activationSelector, 'option', 'UID ' + source.uid);
-                    option.value = String(source.uid);
-                }
-                activationSelector.value = '';
-                activationOverwrite = button(override, 'Overwrite with selected template', chooseOverrides, 'nr-primary');
-                activationSelector.onchange = refreshOverrides;
-                el(override, 'small', 'Only the new summary uses this template. Existing source entries are not rewritten. Selections on both override panels are combined; other blockers remain active.', 'nr-help');
-            }
-            const rawTargets = malformedRawTargets(group);
-            if (rawTargets.length) {
-                const override = el(row, 'div', '', 'nr-summary-override');
-                el(override, 'div', 'Malformed relationship blocks:', 'nr-reason');
-                for (const target of rawTargets) {
-                    const label = el(override, 'label', '', 'nr-help');
-                    const box = el(label, 'input');
-                    box.type = 'checkbox';
-                    box.value = target.blockId;
-                    box.rawTarget = target;
-                    box.onchange = refreshOverrides;
-                    rawBoxes.push(box);
-                    el(label, 'span', ' UID ' + target.uid + ' · Block ' + target.blockId
-                        + ' · ' + target.issues.length + ' malformed issue(s)');
-                }
-                rawOverwrite = button(override, 'Overwrite with selected raw blocks', chooseOverrides, 'nr-primary');
-                el(override, 'small', 'Summary generation only: selected blocks remain unchanged raw evidence, not parsed facts. Source text and normal assessment protections are unchanged. Selections on both override panels are combined; other blockers remain active.', 'nr-help');
-            }
-            refreshOverrides();
-            if (previous) {
-                const details = el(row, 'details');
-                el(details, 'summary', 'Current summary');
-                el(details, 'pre', previous.entry.content);
-            }
-        }
-        if (!summaryConfigured) button(section, 'Set up summary connection', () => choose('summarySetup'));
-    }
+    let filter;
+    const guidance = writeBlocked || (!writable ? 'Review only. Changes are unavailable.'
+        : !entries.length ? 'No active NPC updates found. Check the selected lorebook.'
+        : ready.length ? 'Choose which updates to deactivate. You’ll confirm the selection before anything changes.'
+        : pending.length && !configured ? 'Set up assessment to check whether newer updates fully replace these entries.'
+        : pending.length ? 'The model checks whether newer updates cover the same facts. You decide what to deactivate afterwards.'
+        : 'No updates to deactivate. Protected entries stay active.');
     const filters = el(main, 'div', '', 'nr-metrics');
     if (invalid.book.length) el(main, 'p', 'Unresolved entries (UID '
         + invalid.book.map(row => row.entry.uid).join(', ')
@@ -305,7 +379,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             if (!visible.length) continue;
             const head = el(list, 'div', '', 'nr-group');
             el(head, 'strong', group.name);
-            el(head, 'span', visible.length + ' of ' + group.rows.length + ' entries · ' + group.blocks.length + ' active blocks');
+            el(head, 'span', visible.length + (visible.length === 1 ? ' update' : ' updates'));
             for (const {row,state} of visible) {
                 const wrap = el(list, 'div', '', 'nr-row nr-' + state);
                 if (state === 'ready') {
@@ -319,23 +393,30 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                         update();
                     };
                     checks.push({box,row,wrap});
-                } else el(wrap, 'span', state === 'pending' ? '…' : '–', 'nr-mark');
+                }
                 const details = el(wrap, 'details'), summary = el(details, 'summary');
-                const badge = el(summary, 'span', states[state], 'nr-badge');
-                badge.setAttribute('aria-label', states[state]);
+                if (filter === 'all') el(summary, 'span', states[state], 'nr-badge');
+                else summary.className = 'nr-filtered';
                 const info = el(summary, 'div');
                 const stamp = row.blocks.map(b=>b.timestamp).filter(Boolean).join(', ');
-                el(info, 'b', 'UID ' + row.entry.uid + (stamp ? ' · ' + stamp.replaceAll('T',' ') : ''));
+                const first = row.replacements[0];
+                const more = row.replacements.length - 1;
+                el(info, 'b', first ? first.from.counterpart + ' · ' + first.from.property
+                    + (more ? ' +' + more : '') : 'Update');
                 const reasonView = state === 'protected'
                     ? protectionSummary(row, protectionReasons(group, row)) : { lines: [], details: [] };
                 if (state === 'protected') {
-                    const lines = reasonView.lines.length ? reasonView.lines : ['Incomplete assessment'];
-                    for (const line of lines) el(info, 'div', '• ' + line, 'nr-reason');
-                } else el(info, 'div', state === 'ready' ? 'All facts replaced · Passed assessment checks'
-                    : 'Later updates replace relationship values · Assessment pending'
-                        + (group.parseComplete === false || group.currentComplete === false
+                    const reason = reasonView.lines[0] || 'Incomplete assessment';
+                    el(info, 'div', reason.split(' · ')[0].replace(/^.*Unresolved evidence$/, 'Conflicting or incomplete information'), 'nr-preview');
+                    for (const line of reasonView.lines) el(details, 'div', '• ' + line, 'nr-reason');
+                } else {
+                    if (first) el(info, 'div', first.from.value + ' → ' + first.to.value, 'nr-preview');
+                    el(details, 'div', state === 'ready' ? 'Passed assessment checks'
+                        : 'Assessment pending' + (group.parseComplete === false || group.currentComplete === false
                             ? ' · incomplete evidence' : ''), 'nr-reason');
-                el(summary, 'span', '~' + row.tokens + ' tokens', 'nr-tokens');
+                }
+                el(summary, 'span', stamp.split(', ')[0].replace('T',' ') || 'View details', 'nr-tokens');
+                el(details, 'div', 'UID ' + row.entry.uid + ' · ~' + row.tokens + ' tokens · ' + stamp, 'nr-help');
                 evidence(details, row, usage, reasonView.details);
             }
         }
@@ -378,31 +459,185 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         apply.disabled = !writable || !selected.size;
         const count = selectionRequestLimit(selectionSets(scan.groups, selected));
         apply.textContent = count ? 'Auto-check selection' : 'Deactivate selected';
-        label.textContent = writeBlocked || notice || (selected.size
-            ? count ? 'The selection differs from the assessed set. Auto-check the remaining selection before confirming.'
+        label.textContent = writeBlocked || (selected.size
+            ? count ? 'Your selection changed. Check it again before confirming deactivation.'
                 : 'Review your selection. Only checked entries will be deactivated after confirmation.'
+            : filter === 'protected' && writable ? 'These updates stay active. Expand an update to see why.'
             : guidance);
         const tokens = [...selected].reduce((n,r)=>n+r.tokens,0);
         summary.textContent = writeBlocked || (!writable ? 'Review only · Writes unavailable'
             : selected.size ? selected.size + ' selected · ~' + tokens + ' input tokens potentially saved' +
                 (count ? ' · Up to ' + count + ' paid checks across automatic rounds' : ' · Confirmation required')
+            : pending.length && configured ? 'Up to ' + pending.length + (pending.length === 1 ? ' paid request' : ' paid requests') + ' · No changes yet'
             : ready.length ? '0 selected · Only eligible entries can be deactivated'
-            : pending.length && configured ? 'Up to ' + pending.length + ' paid requests · No changes yet'
             : 'No changes made');
     }
-    show('all');
+    show(ready.length ? 'ready' : pending.length ? 'pending' : 'all');
+}
+
+let conflictSequence = 0;
+function showConflicts(parent, state, winners, expanded, changed = () => {}) {
+    const ties = state.tieGroups?.filter(tie => tie.conflicts.length) || [];
+    if (!ties.length) return;
+    const details = el(parent, 'details', '', 'nr-conflicts');
+    details.open = expanded;
+    const title = el(details, 'summary');
+    const total = ties.reduce((count, tie) => count + tie.conflicts.length, 0);
+    const refresh = () => {
+        title.textContent = 'Choose winning updates · ' + winners.length + ' of ' + total + ' selected';
+    };
+    refresh();
+    el(details, 'p', 'Each choice applies only to this field at this time. Other facts and later updates still count.', 'nr-help');
+    for (const tie of ties) {
+        for (const conflict of tie.conflicts) {
+            const { counterpart, property } = conflict;
+            const matches = item => item.tieId === tie.id && item.counterpart === counterpart && item.property === property;
+            const options = conflictOptions(conflict);
+            const field = el(details, 'fieldset');
+            el(field, 'legend', counterpart + ' · ' + property + ' · ' + tie.members[0].timestamp.replace('T', ' '));
+            if (options.length < 2) {
+                el(field, 'p', 'The same ID contains conflicting values. Review the original sources before continuing.', 'nr-help');
+                continue;
+            }
+            const name = 'nr-winner-' + ++conflictSequence;
+            for (const option of [...options, null]) {
+                const label = el(field, 'label');
+                const radio = el(label, 'input');
+                radio.type = 'radio';
+                radio.name = name;
+                radio.value = option ? String(option.uid) : '';
+                radio.checked = winners.find(matches)?.uid === option?.uid;
+                el(label, 'span', option ? 'Update ' + option.uid + ' — ' + option.value : 'No manual choice');
+                radio.onchange = () => {
+                    if (!radio.checked) return;
+                    const index = winners.findIndex(matches);
+                    if (index >= 0) winners.splice(index, 1);
+                    if (option) winners.push({ tieId: tie.id, counterpart, property, uid: option.uid });
+                    refresh();
+                    changed();
+                };
+            }
+        }
+    }
+}
+
+function reviewSources(parent, state, retry) {
+    const panel = el(parent, 'details');
+    el(panel, 'summary', 'Find and highlight a source');
+    el(panel, 'p', 'Highlight an entry if it clarifies a question. The model still checks all sources. Highlighting cannot override a conflict.', 'nr-help');
+    const search = el(panel, 'input', '', 'text_pole');
+    search.type = 'search';
+    search.placeholder = 'Search by word, date or entry number';
+    search.setAttribute('aria-label', search.placeholder);
+    const sources = new Map();
+    if (state.previousSummary) sources.set('summary:' + state.previousSummary.uid, [state.previousSummary]);
+    for (const update of state.updates) {
+        const id = 'update:' + update.uid;
+        if (!sources.has(id)) sources.set(id, []);
+        sources.get(id).push(update);
+    }
+    const selected = new Set(retry.reviewQuestions.highlighted);
+    const count = el(panel, 'p', '', 'nr-help');
+    const list = el(panel, 'div', '', 'nr-source-list');
+    const rows = [];
+    for (const [id, blocks] of sources) {
+        const row = el(list, 'div', '', 'nr-source');
+        const title = id.replace('update:', 'Update ').replace('summary:', 'Summary ');
+        const box = el(row, 'input');
+        box.type = 'checkbox';
+        box.setAttribute('aria-label', 'Highlight ' + title);
+        box.checked = selected.has(id);
+        const details = el(row, 'details');
+        const content = blocks.map(block => block.content).join('\n\n');
+        el(details, 'summary', title + ' · ' + blocks[0].timestamp.replace('T', ' '));
+        el(details, 'pre', content);
+        rows.push({ row, text: (title + ' ' + content).toLowerCase() });
+        box.onchange = () => {
+            if (box.checked) selected.add(id);
+            else selected.delete(id);
+            retry.reviewQuestions.highlighted = [...selected];
+            refresh();
+        };
+    }
+    function refresh() {
+        const query = search.value.toLowerCase().trim();
+        let visible = 0;
+        for (const { row, text } of rows) {
+            row.hidden = !text.includes(query);
+            if (!row.hidden) visible++;
+        }
+        count.textContent = visible + ' matching · ' + selected.size + ' highlighted';
+    }
+    search.oninput = refresh;
+    refresh();
+}
+
+export function renderSummaryRetry({ main, footer, label, group, state, retry, maxTokens, failure, choose }) {
+    const clarify = retry.action === 'clarify';
+    const revise = retry.action !== 'validate';
+    label.textContent = 'Nothing has changed. This draft is available only while you keep this review open.';
+    el(main, 'h3', group.name + (clarify ? ' · Check the sources' : revise ? ' · Draft needs revision' : ' · Validation interrupted'));
+    if (failure) el(main, 'p', failure, 'nr-persistent-notice');
+    if (retry.stillUnclear) el(main, 'p', 'The revision still has open questions. Skip this NPC to avoid another charge unless you can resolve the conflict.', 'nr-persistent-notice');
+    el(main, 'p', clarify
+        ? 'If the story leaves a question open, the model can preserve both perspectives. For conflicting values at the same time, choose the winning update below or look for a clarifying source.'
+        : revise
+        ? 'The draft did not pass review. The model can use these findings and the original updates to revise it, then check it again.'
+        : 'The draft passed local checks. Retry the model check without generating another draft.', 'nr-help');
+    const findings = el(main, 'ul', '', 'nr-findings');
+    for (const issue of retry.issues) el(findings, 'li', issue);
+    const winners = [...(state.winners || [])];
+    const conflicts = (state.tieGroups || []).reduce((total, tie) => total + tie.conflicts.length, 0);
+    if (revise) showConflicts(main, state, winners, winners.length < conflicts);
+    if (clarify) {
+        reviewSources(main, state, retry);
+        if (!retry.stillUnclear) el(main, 'p', 'If the sources cannot settle a conflict, skip this NPC. All entries stay active. Scan again when a later update clarifies it.', 'nr-help');
+    }
+    const details = el(main, 'details');
+    el(details, 'summary', 'Inspect draft');
+    let preview;
+    try { preview = JSON.parse(retry.draft)?.content; } catch { /* Show the incomplete response as plain text. */ }
+    el(details, 'pre', typeof preview === 'string' ? preview : retry.draft);
+    const field = el(main, 'label', 'Output token limit for this attempt ', 'nr-limit');
+    field.hidden = clarify;
+    const limit = el(field, 'input', '', 'text_pole');
+    limit.type = 'number';
+    limit.min = '1';
+    limit.max = '128000';
+    limit.value = String(maxTokens);
+    if (!clarify && retry.issues.some(issue => /JSON|token limit|token estimate|coverage is incomplete/i.test(issue)))
+        el(main, 'p', 'If the response was cut off, try a higher limit supported by your model. This may increase cost.', 'nr-help');
+    el(footer, 'div', revise ? 'Up to 2 paid requests' : '1 paid request', 'nr-selection');
+    const actions = el(footer, 'div', '', 'nr-actions');
+    button(actions, clarify ? 'Skip this NPC' : 'Discard draft', () => choose('discardDraft'), retry.stillUnclear ? 'nr-primary' : '');
+    const retryButton = button(actions, clarify ? 'Recheck and revise' : revise ? 'Revise and validate' : 'Retry validation',
+        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value), winners }), retry.stillUnclear ? '' : 'nr-primary');
+    limit.oninput = () => {
+        const value = Number(limit.value);
+        retryButton.disabled = !Number.isSafeInteger(value) || value < 1 || value > 128000;
+    };
 }
 
 export function renderSummaryProposal({ main, footer, label, group, state, result, template, choose }) {
     main.replaceChildren();
     footer.replaceChildren();
     el(main, 'h3', group.name + ' · Validated summary');
+    if (state.winners?.length) el(main, 'div', 'Winning updates\n' + winnerText(state), 'nr-persistent-notice');
+    if (result.openThreads?.length) {
+        const panel = el(main, 'details');
+        el(panel, 'summary', 'Open story threads preserved (' + result.openThreads.length + ')');
+        el(panel, 'p', 'The model checked these passages. No story decision is needed.', 'nr-help');
+        for (const { question, quote } of result.openThreads) {
+            el(panel, 'div', question, 'nr-help');
+            el(panel, 'blockquote', quote);
+        }
+    }
     const pair = el(main, 'div', '', 'nr-pair nr-summary-diff');
     const previous = el(pair, 'div');
     el(previous, 'small', 'Previous summary');
     el(previous, 'pre', state.previousSummary?.content || 'No existing summary.');
     const next = el(pair, 'div');
-    el(next, 'small', 'Proposed npc_update');
+    el(next, 'small', 'Proposed summary');
     el(next, 'pre', result.content);
     const before = (state.previousSummary?.content.length || 0)
         + state.updates.reduce((total, update) => total + update.content.length, 0);
@@ -419,11 +654,12 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
         el(main, 'p', 'Raw-evidence overrides: '
             + state.approvedRawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
             + '. Used only during summary generation as unchanged raw evidence, not parsed facts. Source text and normal assessment protections are unchanged.', 'nr-reason');
-    el(main, 'h4', 'Coverage');
-    const list = el(main, 'div', '', 'nr-coverage');
+    const coverage = el(main, 'details');
+    el(coverage, 'summary', 'Coverage (' + result.coverage.length + ')');
+    const list = el(coverage, 'div', '', 'nr-coverage');
     for (const item of result.coverage)
         el(list, 'div', item.id + ' · ' + item.disposition + (item.reason ? ' · ' + item.reason : ''), 'nr-help');
-    label.textContent = 'Generation and independent validation passed. Review the diff; no entries have changed.';
+    label.textContent = 'The draft passed validation. Review the summary before applying it. No entries have changed.';
     button(footer, 'Back', () => choose('review'));
     button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
 }

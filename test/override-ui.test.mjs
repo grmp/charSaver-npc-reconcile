@@ -102,23 +102,23 @@ async function until(predicate) {
     }
     assert.fail('Timed out waiting for override UI. ' + warnings.join(', '));
 }
-const rawButton = () => find('Overwrite with selected raw blocks');
-const activationButton = () => find('Overwrite with selected template');
+const draftButton = () => find('Draft with selected settings');
 const activationSelector = () => body.tree.find(element =>
     element.attributes['aria-label'] === 'Activation template for Lena');
 const rawCheckbox = () => body.tree.find(element => element.rawTarget?.blockId === '1:0');
 async function selectCombinedOverrides() {
-    await until(() => rawButton() && activationButton() && activationSelector() && rawCheckbox());
+    await until(() => find('NPC summaries'));
+    find('NPC summaries').onclick();
+    await until(() => activationSelector() && rawCheckbox());
     assert.equal(find('Create summary').disabled, true);
-    assert.equal(rawButton().disabled, true);
-    assert.equal(activationButton().disabled, true);
+
     rawCheckbox().checked = true;
     rawCheckbox().onchange();
-    assert.equal(rawButton().disabled, true, 'Raw-only selection must not bypass the activation conflict');
+    assert.equal(draftButton().disabled, true, 'Raw-only selection must not bypass the activation conflict');
     activationSelector().value = '2';
     activationSelector().onchange();
-    assert.equal(rawButton().disabled, false);
-    assert.equal(activationButton().disabled, false);
+    assert.equal(draftButton().disabled, false);
+
 }
 
 test('combined overrides repair format with approval and scope the post-apply scan', async () => {
@@ -185,7 +185,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     const run = find('Scan now').onclick();
     await selectCombinedOverrides();
     repairNextGeneration = true;
-    rawButton().onclick();
+    draftButton().onclick();
     await until(() => find('Apply summary'));
     assert.equal(requests.length, 3);
     assert.ok(confirmations.some(message => message.includes('2 additional paid requests')
@@ -237,7 +237,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     warnings.length = confirmations.length = requests.length = writes.length = observedStates.length = 0;
     const staleRun = find('Scan now').onclick();
     await selectCombinedOverrides();
-    activationButton().onclick();
+    draftButton().onclick();
     await until(() => find('Apply summary'));
     assert.equal(requests.length, 2);
     data.entries[1].content = cleanBlock(1, 'low');

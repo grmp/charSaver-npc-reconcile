@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, canonical, summaryComment } from '../analysis.js';
+import { analyze, canonical, hash, summaryComment } from '../analysis.js';
 import { evidence } from '../decision.js';
 import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
-import { generateSummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
+import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
-    restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
+    inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
 const block = (timestamp, body = relationships(), name = 'Lena') =>
@@ -444,6 +444,10 @@ test('authorized format repair preserves strict validation and aggregates usage'
     assert.match(authorizations[0].proposalText, /trust=/);
     assert.match(calls[0][0].content, /nonempty value/);
     assert.match(calls[1][0].content, /Repair the proposed NPC summary/);
+    for (const messages of calls) {
+        assert.match(messages[0].content, /Natural character development is desirable/);
+        assert.match(messages[0].content, /Never invent motives/);
+    }
     const repairInput = JSON.parse(calls[1][1].content);
     assert.equal(repairInput.task, 'repair_summary');
     assert.match(repairInput.error, /Malformed property/);
@@ -696,6 +700,183 @@ test('a later compaction replaces the previous summary and restores only the lat
     assert.equal(io.stored.entries[6].disable, false);
     assert.deepEqual(io.stored.entries[1], firstSource);
 });
+test('resume can allocate once only if creation was never dispatched', async () => {
+    for (const dispatched of [true, false]) {
+        const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+        const method = dispatched ? 'create' : 'check', original = io[method];
+        io[method] = async () => { throw Error('Offline'); };
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Offline/);
+        io[method] = original;
+        const attempt = resumeSummary({ batch: prepared.batch, draft: prepared.content, data, io });
+        if (dispatched) await assert.rejects(attempt);
+        else await attempt;
+        assert.equal(io.calls.filter(call => call[0] === 'create').length, dispatched ? 0 : 1);
+    }
+});
+
+test('boolean recursion settings use numeric destination levels without NaN', async () => {
+    for (const enabled of [false, true]) {
+        const data = fixture();
+        for (const uid of [1, 2]) data.entries[uid].delayUntilRecursion = enabled;
+        const prepared = await preparation(data), io = fakeIO(data), create = io.create;
+        io.create = async (...args) => {
+            const result = await create(...args);
+            result.data.entries[result.uid].delayUntilRecursion = io.stored.entries[result.uid].delayUntilRecursion = 0;
+            return result;
+        };
+        const { uid } = await applySummary({ ...prepared, name: 'Lena', data, io });
+        assert.equal(io.stored.entries[uid].delayUntilRecursion, Number(enabled));
+        assert.equal(io.stored.entries[1].delayUntilRecursion, enabled);
+    }
+});
+
+test('recover a persisted null only for an exact interrupted zero to false conversion', async () => {
+    const data = fixture();
+    for (const uid of [1, 2]) data.entries[uid].delayUntilRecursion = false;
+    const prepared = await preparation(data), io = fakeIO(data);
+    io.failWhen = (_, field) => field === 'delayUntilRecursion';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Injected/);
+    const { batch } = prepared, item = batch.items[0], entry = io.stored.entries[item.uid];
+    entry.delayUntilRecursion = null;
+    item.beforeWrite = await hash({ ...entry, delayUntilRecursion: 0 });
+    item.afterWrite = await hash({ ...entry, delayUntilRecursion: false });
+    const changed = structuredClone(io.stored);
+    changed.entries[item.uid].comment += 'edited';
+    await assert.rejects(summaryContinuation(batch, changed));
+    await resumeSummary({ batch, data: io.stored, io });
+    assert.equal(batch.status, 'complete');
+    assert.equal(entry.disable, false);
+    assert.equal(entry.delayUntilRecursion, null);
+    assert.equal(io.calls.filter(call => call[0] === 'create').length, 1);
+});
+
+test('recover numeric timers stored as text and keep zero timers off', async () => {
+    for (const sticky of [0, 7]) {
+        const data = fixture();
+        for (const uid of [1, 2]) Object.assign(data.entries[uid], { sticky, cooldown: 0, delay: 3 });
+        const prepared = await preparation(data), io = fakeIO(data);
+        io.failWhen = (_, field) => field === 'sticky';
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Injected/);
+        const { batch } = prepared, item = batch.items[0], entry = io.stored.entries[item.uid];
+        Object.assign(entry, { sticky: String(sticky), cooldown: null, delay: null });
+        item.beforeWrite = await hash({ ...entry, sticky: null });
+        item.afterWrite = await hash({ ...entry, sticky });
+        const changed = structuredClone(io.stored);
+        changed.entries[item.uid].key.push('unapproved');
+        await assert.rejects(summaryContinuation(batch, changed));
+        io.failWhen = null;
+        await resumeSummary({ batch, data: io.stored, io });
+        assert.equal(entry.sticky, sticky ? '7' : '');
+        assert.equal(entry.cooldown, null);
+        assert.equal(entry.delay, '3');
+        assert.equal(entry.disable, false);
+        assert.equal(io.stored.entries[1].sticky, sticky);
+    }
+});
+
+test('a separately approved copy preserves the inactive entry and rejects changed sources', async () => {
+    const data = fixture();
+    for (const uid of [1, 2]) data.entries[uid].sticky = 4;
+    const prepared = await preparation(data), io = fakeIO(data);
+    io.failWhen = (_, field) => field === 'sticky';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const prior = prepared.batch, entry = io.stored.entries[prior.summaryUid];
+    entry.sticky = 'unexpected';
+    const original = structuredClone(entry);
+    const changed = structuredClone(io.stored);
+    changed.entries[1].comment += 'edit';
+    await assert.rejects(replacementPlan(prior, changed));
+    const plan = await replacementPlan(prior, io.stored);
+    const next = await createSummaryBatch({ book: 'Book' }, plan.group, plan.state, plan.content, plan.template);
+    io.failWhen = null;
+    const create = io.create;
+    io.create = async (...args) => {
+        const result = await create(...args);
+        result.data.entries[result.uid].sticky = io.stored.entries[result.uid].sticky = null;
+        return result;
+    };
+    await applySummary({ ...plan, batch: next, data: io.stored, io });
+    assert.deepEqual(io.stored.entries[prior.summaryUid], original);
+    assert.equal(io.stored.entries[next.summaryUid].content, prepared.content);
+    assert.equal(io.stored.entries[next.summaryUid].disable, false);
+});
+
+test('resume every field boundary before dispatch or after an unacknowledged save without duplicating writes', async () => {
+    for (const landed of [true, false]) for (let stop = 1; stop <= 7; stop++) {
+        const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+        const set = io.set;
+        let writes = 0;
+        io.set = async (...args) => {
+            const interrupt = ++writes === stop;
+            if (!interrupt || landed) await set(...args);
+            if (interrupt) throw Error('Disconnected');
+        };
+        await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Disconnected/);
+        const batch = JSON.parse(JSON.stringify(prepared.batch));
+        const draft = io.stored.entries[batch.summaryUid].content ? null : prepared.content;
+        await resumeSummary({ batch, data: structuredClone(io.stored), draft, io });
+        assert.equal(io.calls.filter(call => call[0] === 'create').length, 1);
+        assert.equal(io.calls.filter(call => call[0] === 'set').length, 7);
+        assert.equal(batch.status, 'complete');
+        assert.equal((await restorableSummary(batch, io.stored, [batch])).length, 3);
+        assert.equal(io.stored.entries[batch.summaryUid].content, prepared.content);
+        assert.doesNotMatch(canonical(batch), /Lena|Marcus|trust|npc_update/);
+    }
+});
+
+test('resume refuses modified checkpoints, unrelated edits and interrupted undo', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    io.failWhen = (_, field) => field === 'content';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const { batch, content } = prepared;
+    const before = io.calls.length;
+    for (const edit of [book => book.entries[0].comment += 'x', book => book.entries[1].disable = true,
+        book => book.entries[batch.summaryUid].key.push('External'), book => delete book.entries[batch.summaryUid]]) {
+        const changed = structuredClone(io.stored);
+        edit(changed);
+        await assert.rejects(resumeSummary({ batch, data: changed, draft: content, io }));
+    }
+    await assert.rejects(resumeSummary({ batch, data: io.stored, draft: content + 'changed', io }));
+    await assert.rejects(resumeSummary({ batch: { ...batch, undoStarted: true }, data: io.stored, draft: content, io }));
+    assert.equal(io.calls.length, before);
+});
+
+test('older interrupted saves can reuse exact validated text already present on disk', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    io.failWhen = (_, field) => field === 'comment';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }));
+    const { batch } = prepared;
+    delete batch.baseline;
+    delete batch.winnerIds;
+    delete batch.items[0].beforeWrite;
+    delete batch.items[0].afterWrite;
+    const changed = structuredClone(io.stored);
+    changed.entries[batch.summaryUid].content += 'edited';
+    await assert.rejects(summaryContinuation(batch, changed));
+    io.failWhen = null;
+    await resumeSummary({ batch, data: io.stored, io });
+    assert.equal(batch.status, 'complete');
+    assert.equal(io.calls.filter(call => call[2] === 'content').length, 1);
+});
+
+test('an unfinished summary can be left inactive only with intact originals', async () => {
+    const data = fixture(), io = fakeIO(data), { batch, state, content, template } = await preparation(data);
+    io.failWhen = (_, field) => field === 'content';
+    await assert.rejects(applySummary({ batch, name: 'Lena', state, content, template, data, io }), /Injected/);
+    const inspect = () => inspectSummaryBatch(batch, io.stored);
+    assert.equal(batch.items[0].field, 'content');
+    assert.equal((await inspect()).canKeep, true);
+    const entry = io.stored.entries[batch.summaryUid];
+    entry.disable = false;
+    assert.equal((await inspect()).canKeep, false);
+    entry.disable = true;
+    io.stored.entries[1].comment += ' edited';
+    assert.deepEqual((await inspect()).changed, [1]);
+    assert.equal((await inspect()).canKeep, false);
+    delete io.stored.entries[batch.summaryUid];
+    assert.equal((await inspect()).state, 'missing');
+});
+
 test('interruption after activation never auto-restores a partial summary batch', async () => {
     const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
     io.failWhen = (uid, field, value) => uid === 2 && field === 'disable' && value === 'true';
@@ -811,5 +992,221 @@ test('host creation verifies one new UID and rejects concurrent changes', async 
             assert.deepEqual(created.data.entries[0], data.entries[0]);
             assert.equal(Object.keys(created.data.entries).length, Object.keys(data.entries).length + 1);
         }
+    }
+});
+
+test('profile streaming consumes cumulative snapshots and keeps display data separate', async () => {
+    const snapshots = [];
+    const service = { sendRequest: async () => async function* () {
+        const state = { reasoning: 'Synthetic' };
+        yield { state, text: '' };
+        state.reasoning += ' thoughts';
+        yield { state, text: 'a' };
+        yield { state, text: 'abc' };
+    } };
+    const config = { service, profileId: 'p1', maxTokens: 100, timeout: 1 };
+    const messages = [{ role: 'user', content: 'Synthetic' }];
+    const response = await requestProfile(config, messages, null, event => snapshots.push(event));
+    assert.equal(response.text, 'abc');
+    assert.deepEqual(snapshots, [
+        { reasoning: 'Synthetic', characters: 0 },
+        { reasoning: 'Synthetic thoughts', characters: 1 },
+        { reasoning: 'Synthetic thoughts', characters: 3 },
+    ]);
+    service.sendRequest = async () => async function* () { yield { text: 'abc' }; };
+    await requestProfile(config, messages, null, event => snapshots.push(event));
+    assert.deepEqual(snapshots.at(-1), { reasoning: '', characters: 3 });
+});
+
+test('failed or cancelled streams never accept partial output or retry', async () => {
+    let calls = 0;
+    const service = { sendRequest: async () => {
+        calls++;
+        return async function* () {
+            yield { text: '{"valid":true}' };
+            throw Error('Synthetic private data');
+        };
+    } };
+    const config = { service, profileId: 'p1', maxTokens: 100, timeout: 1 };
+    const messages = [{ role: 'user', content: 'Synthetic' }];
+    await assert.rejects(requestProfile(config, messages, null, () => {}),
+        { message: 'Summary connection or response failure' });
+    const controller = new AbortController();
+    await assert.rejects(requestProfile(config, messages, controller.signal, () => controller.abort()),
+        { name: 'AbortError' });
+    assert.equal(calls, 2);
+});
+
+test('incomplete coverage and malformed JSON require revision before validation', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const complete = proposal(state);
+    const missing = JSON.stringify({ ...complete, coverage: complete.coverage.slice(1) });
+    assert.throws(() => parseSummaryProposal(missing, state), error =>
+        error.message.includes(complete.coverage[0].id));
+    for (const draft of [missing, '{"content":"partial']) {
+        let retry;
+        await assert.rejects(generateSummary(state, {}, null, async () => ({ text: draft })), error => {
+            retry = error.retry;
+            return retry.action === 'revise' && retry.draft === draft;
+        });
+        const tasks = [];
+        await assert.rejects(retrySummary(state, retry, {}, null, async (_, messages) => {
+            const input = JSON.parse(messages[1].content);
+            tasks.push(input.task);
+            if (tasks.length === 1) {
+                assert.equal(input.draft, draft);
+                assert.deepEqual(input.state, state);
+                return { text: JSON.stringify(complete) };
+            }
+            return { text: '{"valid":false,"issues":["Still missing"]}' };
+        }), error => error.retry.action === 'revise' && error.retry.issues[0] === 'Still missing');
+        assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
+    }
+});
+
+test('explicit length stop blocks even parseable output and keeps the draft for revision', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const content = JSON.stringify(proposal(state));
+    const service = { sendRequest: async () => ({ choices: [{ finish_reason: 'length', message: { content } }] }) };
+    await assert.rejects(generateSummary(state, { service, profileId: 'p1', maxTokens: 100, timeout: 1 }, null),
+        error => error.retry.action === 'revise' && error.retry.draft === content && /token limit/.test(error.message));
+});
+
+test('uncertainty remains blocking and the independent validator sees all review questions', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const questions = ['Synthetic disagreement', 'Missing explanation'];
+    let retry;
+    await assert.rejects(generateSummary(state, {}, null, async () => ({
+        text: JSON.stringify({ ...proposal(state), warnings: questions }),
+    })), error => {
+        retry = error.retry;
+        return retry.action === 'clarify' && error.code === 'SUMMARY_UNCERTAINTY';
+    });
+    assert.deepEqual(retry.issues, questions);
+    retry.reviewQuestions.highlighted = ['update:999'];
+    await assert.rejects(retrySummary(state, retry, {}, null, async () => assert.fail()), /no longer available/);
+    retry.reviewQuestions.highlighted = ['update:1'];
+    const tasks = [];
+    await assert.rejects(retrySummary(state, retry, {}, null, async (_, messages) => {
+        const input = JSON.parse(messages[1].content);
+        tasks.push(input.task);
+        assert.deepEqual(input.state, state);
+        assert.deepEqual(input.reviewQuestions, { questions, highlighted: ['update:1'] });
+        return { text: JSON.stringify(tasks.length === 1 ? proposal(state)
+            : { valid: false, issues: ['Still ambiguous'] }) };
+    }), error => error.code === 'SUMMARY_VALIDATION_FAILED'
+        && error.retry.reviewQuestions.questions.join() === 'Still ambiguous');
+    assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
+});
+
+test('only exact current winners must be representable before generation', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('foo;bar'));
+    data.entries[2].content = block(stamp(1), relationships('high'));
+    const g = group(data);
+    const tieId = summaryEvidence(g).state.tieGroups[0].id;
+    const choice = { tieId, counterpart: 'Marcus', property: 'trust', uid: 1 };
+    const blocked = summaryEvidence(g, undefined, [], [choice]);
+    assert.equal(blocked.state, undefined);
+    assert.match(blocked.reason, /Update 1.*semicolon/);
+    assert.ok(summaryEvidence(g, undefined, [], [{ ...choice, uid: 2 }]).state);
+    data.entries[5] = entry(5, block(stamp(2), relationships('changed')));
+    assert.equal(summaryEvidence(group(data), undefined, [], [choice]).state.winners[0].later, true);
+});
+
+test('manual winners are scoped to a tied field, preserve evidence and reject an incorrect draft', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=low; role=friend\n- Beliefs= Keep one');
+    data.entries[2].content = block(stamp(1), '- Relationships=\n  - Marcus= trust=high; role=partner\n- Beliefs= Keep two');
+    data.entries[5] = entry(5, block(stamp(1), relationships('medium')));
+    const g = group(data);
+    const original = summaryEvidence(g).state;
+    const choice = { tieId: original.tieGroups[0].id, counterpart: 'Marcus', property: 'trust', uid: 5 };
+    const choices = [choice, { ...choice, property: 'role', uid: 1 }];
+    const { state } = summaryEvidence(g, undefined, [], choices);
+    assert.deepEqual(state.winners.map(w => [w.property, w.uid, w.value, w.later]),
+        [['role', 1, 'friend', false], ['trust', 5, 'medium', false]]);
+    assert.deepEqual(state.updates, original.updates);
+    assert.deepEqual(state.coverageIds, original.coverageIds);
+    assert.deepEqual(summaryEvidence(g).state, original);
+    assert.deepEqual(summaryEvidence(g, undefined, [], state.winners).state, state);
+    assert.throws(() => parseSummaryProposal(JSON.stringify(proposal(state)), state), /selected value/);
+    const valid = proposal(state);
+    valid.content = block(stamp(1), '- Relationships=\n  - Marcus= trust=medium; role=friend\n- Beliefs= Keep both');
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(valid), state));
+    for (const invalid of [[choice, choice], [{ ...choice, uid: 3 }], [{ ...choice, uid: '5' }],
+        [{ ...choice, property: 'missing' }], [{ ...choice, tieId: 'stale' }]]) {
+        assert.match(summaryEvidence(g, undefined, [], invalid).reason, /winning update/);
+    }
+    data.entries[6] = entry(6, block(stamp(2), '- Relationships=\n  - Marcus= trust=changed'));
+    const later = summaryEvidence(group(data), undefined, [], choices).state;
+    assert.deepEqual(later.winners.map(w => w.later), [false, true]);
+    valid.coverage = proposal(later).coverage;
+    valid.content = block(stamp(2), '- Relationships=\n  - Marcus= trust=changed; role=friend');
+    assert.doesNotThrow(() => parseSummaryProposal(JSON.stringify(valid), later));
+});
+
+test('one UID with two conflicting values cannot resolve its own tie', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('low')) + '\n' + block(stamp(1), relationships('high'));
+    const g = group(data);
+    const choice = { tieId: g.tieGroups[0].id, counterpart: 'Marcus', property: 'trust', uid: 1 };
+    assert.match(summaryEvidence(g, undefined, [], [choice]).reason, /winning update/);
+});
+
+test('open outcomes need individual evidence in the approved validation request', async () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), relationships('low') + '\n- Goals= Enter the regatta');
+    data.entries[2].content = block(stamp(2), relationships('high') + '\n- Background= Requested a berth');
+    const state = summaryEvidence(group(data)).state;
+    const draft = { ...proposal(state),
+        content: block(stamp(2), relationships('high') + '\n- Goals= Enter the regatta\n- Background= Requested a berth'),
+        warnings: ['update:1: Race outcome unknown', 'update:2: Berth availability unknown'] };
+    draft.coverage[0].disposition = 'preserved';
+    const checks = ['Enter the regatta', 'Requested a berth'].map((quote, index) => ({ index, kind: 'open_story', quote }));
+    const run = async answer => {
+        let calls = 0;
+        try {
+            return await generateSummary(state, {}, null, async (_, messages) => {
+                calls++;
+                if (calls === 1) return JSON.stringify(draft);
+                const input = JSON.parse(messages[1].content);
+                assert.equal(input.task, 'validate_summary');
+                assert.deepEqual(input.proposal, draft);
+                assert.match(messages[0].content, /Missing closure alone/);
+                return JSON.stringify(answer);
+            });
+        } finally { assert.equal(calls, 2); }
+    };
+    const accepted = await run({ valid: true, issues: [], openThreads: checks });
+    assert.equal(accepted.content, draft.content);
+    assert.deepEqual(accepted.warnings, []);
+    assert.deepEqual(accepted.openThreads.map(item => item.question), draft.warnings);
+    for (const openThreads of [undefined, [], [checks[0]], [checks[0], checks[0]],
+        [checks[0], { ...checks[1], quote: 'Invented passage' }],
+        [checks[0], { ...checks[1], kind: 'conflict' }]]) {
+        await assert.rejects(run({ valid: true, issues: [], openThreads }),
+            error => error.retry.action === 'validate' && error.message.includes('every open story question'));
+    }
+    await assert.rejects(run({ valid: false, issues: ['Unsupported outcome'], openThreads: [] }),
+        error => error.retry.action === 'clarify' && error.retry.issues[0] === 'Unsupported outcome');
+});
+
+test('open story review cannot override an unresolved tie, missing coverage or invalid source', async () => {
+    const data = fixture();
+    data.entries[2].content = block(stamp(1), relationships('high'));
+    const tied = summaryEvidence(group(data)).state;
+    const regular = summaryEvidence(group(fixture())).state;
+    for (const [state, draft] of [
+        [tied, { ...proposal(tied), warnings: ['update:1: unresolved'] }],
+        [regular, { ...proposal(regular), warnings: ['update:999: unknown'] }],
+        [regular, { ...proposal(regular), warnings: ['update:1: open'], coverage: [] }],
+    ]) {
+        let calls = 0;
+        await assert.rejects(generateSummary(state, {}, null, async () => {
+            calls++;
+            return JSON.stringify(draft);
+        }));
+        assert.equal(calls, 1);
     }
 });
