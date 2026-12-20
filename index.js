@@ -1,13 +1,13 @@
 import { isGenerating } from '../../../../script.js';
-import { analyze, canonical, hash } from './analysis.js';
+import { analyze, canonical, estimate, hash } from './analysis.js';
 import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
-import { generateSummary, summaryEvidence, summaryRequestLimit } from './summary.js';
+import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
-import { button, el, renderReview, renderSummaryProposal } from './review.js';
+import { button, el, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -343,7 +343,7 @@ function start() {
                     const activityStatus = el(activity, 'div', '', 'nr-help');
                     const reasoningDetails = el(activity, 'details', '', 'nr-reasoning');
                     reasoningDetails.hidden = true;
-                    el(reasoningDetails, 'summary', 'Provider reasoning · post-response, not live');
+                    el(reasoningDetails, 'summary', 'Model thinking');
                     const reasoningText = el(reasoningDetails, 'pre');
                     const main = el(dialog, 'main'), footer = el(dialog, 'footer');
                     dialog.oncancel = event => { event.preventDefault(); cancelTask(); };
@@ -442,8 +442,8 @@ function start() {
         const { scope, controller, data } = task;
         const signal = controller.signal;
         let summaryMode = Boolean(initialNotice);
-        let notice = initialNotice, proposal = null, reasoningLogs = [];
-        const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair' };
+        let notice = initialNotice, proposal = null, pendingDraft = null, reasoningLogs = [];
+        const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair', revise: 'Revise' };
         const resetActivity = () => {
             activity.hidden = true;
             activityStatus.textContent = reasoningText.textContent = '';
@@ -451,11 +451,31 @@ function start() {
             reasoningDetails.open = false;
             reasoningLogs = [];
         };
+        let lastThinking = '';
+        const displayThinking = (base, reasoning, live) => {
+            // Answer tokens often repeat the same cumulative reasoning snapshot.
+            if (!reasoning || reasoning === lastThinking || !reasoning.trim()) return;
+            lastThinking = reasoning;
+            const text = [...reasoningLogs, base + '\n' + reasoning].join('\n\n');
+            const follow = reasoningText.scrollHeight - reasoningText.clientHeight - reasoningText.scrollTop < 24;
+            if (reasoningDetails.hidden) reasoningDetails.open = live;
+            reasoningDetails.hidden = false;
+            reasoningText.textContent = text;
+            if (follow && reasoningDetails.open) reasoningText.scrollTop = reasoningText.scrollHeight;
+        };
         const showSummaryProgress = (event, npc) => {
             const base = (stageNames[event.stage] || event.stage)
                 + ' · request ' + event.request + '/' + event.maxRequests;
             activity.hidden = false;
+            if (event.status === 'streaming') {
+                activityStatus.textContent = event.characters
+                    ? 'Receiving response · ' + event.characters + ' characters'
+                    : event.reasoning ? 'Thinking…' : 'Waiting for model output…';
+                displayThinking(base, event.reasoning, true);
+                return;
+            }
             if (event.status === 'running') {
+                lastThinking = '';
                 progress.hidden = false;
                 progress.max = event.maxRequests;
                 progress.removeAttribute('value');
@@ -477,9 +497,8 @@ function start() {
             activityStatus.textContent = base + ' · complete' + (meta ? ' · ' + meta : '');
             label.textContent = activityStatus.textContent + ' · ' + npc;
             if (event.reasoning?.trim()) {
+                displayThinking(base, event.reasoning, false);
                 reasoningLogs.push(base + '\n' + event.reasoning);
-                reasoningText.textContent = reasoningLogs.join('\n\n');
-                reasoningDetails.hidden = false;
             }
         };
         function step(current) {
@@ -540,6 +559,7 @@ function start() {
             }
             if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
                 state: proposal.state, result: proposal.result, template: proposal.template, choose });
+            else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
                 summaryMode, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
                 summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason });
@@ -611,30 +631,45 @@ function start() {
                     + '\nSelected ' + targets
                     + '\nThe blocks will not be treated as parsed facts. Source text and normal assessment/deactivation protections remain unchanged. Other blockers remain active.')) return;
             }
+            const coverageTokens = estimate(JSON.stringify(built.state.coverageIds.map(id =>
+                ({ id, disposition: 'preserved', reason: '' }))));
+            const budgetWarning = coverageTokens > settings.summaryTokens / 2
+                ? '\nThe source list alone may take about ' + coverageTokens + ' of ' + settings.summaryTokens
+                    + ' output tokens. Consider increasing Summary max output tokens before starting.'
+                : '';
             if (!confirm('Generate and independently validate a summary for ' + group.name + ' with up to '
-                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.')) return;
+                + summaryRequestLimit([group]) + ' paid requests? Only this NPC evidence will be sent.' + budgetWarning)) return;
+            await runDraft({ group, state: built.state, template, rawOverrides: approvedRaw, maxTokens: settings.summaryTokens });
+        }
+        async function runDraft(context) {
+            const { group, state, retry, maxTokens } = context;
             step(1);
             resetActivity();
             activity.hidden = false;
             activityStatus.textContent = 'Preparing summary request · ' + group.name;
             progress.hidden = false;
-            progress.max = 2;
             progress.removeAttribute('value');
             label.textContent = 'Preparing summary · ' + group.name;
-            const service = await getProfileService();
+            const config = { service: await getProfileService(), profileId: settings.summaryProfile,
+                maxTokens, timeout: settings.summaryTimeout, extractData: false };
+            const onProgress = event => showSummaryProgress(event, group.name);
             let result, declineNotice = '';
             try {
-                result = await generateSummary(built.state, { service, profileId: settings.summaryProfile,
-                    maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false },
-                signal, requestProfile, async error => {
-                    const approved = confirm('The model returned an invalid npc_update: ' + error.message
-                        + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
-                        + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
-                    if (!approved) declineNotice = error.message;
-                    return approved;
-                }, event => showSummaryProgress(event, group.name));
+                result = retry ? await retrySummary(state, retry, config, signal, requestProfile, onProgress)
+                    : await generateSummary(state, config, signal, requestProfile, async error => {
+                        const approved = confirm('The model returned an invalid npc_update: ' + error.message
+                            + '\nSend up to 2 additional paid requests for one format repair and independent validation?'
+                            + '\nOnly this NPC evidence and the invalid proposal will be sent. Strict validation and all write protections remain active.');
+                        if (!approved) declineNotice = error.message;
+                        return approved;
+                    }, onProgress);
             } catch (error) {
                 if (error.name === 'AbortError') throw error;
+                if (error.retry || retry) {
+                    pendingDraft = { ...context, retry: error.retry ?? retry, failure: error.retry ? '' : error.message };
+                    activity.hidden = true;
+                    return;
+                }
                 error.summaryGeneration = true;
                 throw error;
             }
@@ -645,8 +680,10 @@ function start() {
                 return;
             }
             progress.value = progress.max;
+            reasoningDetails.open = false;
             await task.check();
-            proposal = { group, state: built.state, result, template, rawOverrides: approvedRaw };
+            pendingDraft = null;
+            proposal = { group, state, result, template: context.template, rawOverrides: context.rawOverrides };
             notice = 'Summary validated. Review the diff before applying.';
         }
         async function applyProposal() {
@@ -736,6 +773,25 @@ function start() {
                     if (!resolved) { notify('Another tab is writing this book. Resolution was not acknowledged.'); continue; }
                     notify('Manual resolution acknowledged. Run a fresh scan before writing.');
                     return;
+                }
+                if (choice === 'discardDraft' && pendingDraft) {
+                    pendingDraft = null;
+                    continue;
+                }
+                if (choice?.type === 'retrySummary' && pendingDraft) {
+                    const { maxTokens } = choice;
+                    ensure(Number.isSafeInteger(maxTokens) && maxTokens > 0 && maxTokens <= 128000,
+                        'Invalid output limit');
+                    const revise = pendingDraft.retry.action === 'revise';
+                    const question = revise
+                        ? 'Send the draft, issues and original NPC evidence for revision and independent validation? Up to 2 paid requests.'
+                        : 'Send the existing draft and original NPC evidence for validation only? 1 paid request.';
+                    pendingDraft.maxTokens = maxTokens;
+                    if (!confirm(question + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
+                    ensure(!unresolvedSummaryBatches(log.history, scope.book).length, 'Resolve the unresolved summary batch first.');
+                    await task.check();
+                    await runDraft({ ...pendingDraft, maxTokens });
+                    continue;
                 }
                 if (choice?.type === 'summary') {
                     try {

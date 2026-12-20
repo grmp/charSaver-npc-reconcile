@@ -130,6 +130,10 @@
     padding:9px; margin:6px 0; border:1px solid var(--line); border-radius:8px; background:var(--tile);
 }
 #npc-reconcile-task .nr-summary-row details { grid-column:1 / -1; }
+#npc-reconcile-task .nr-findings { padding:0; list-style:none; }
+#npc-reconcile-task .nr-findings li { margin:8px 0; padding:10px; background:var(--tile); border-left:3px solid var(--amber); }
+#npc-reconcile-task .nr-limit { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
+#npc-reconcile-task .nr-limit input { width:8em; color:var(--ink); background:var(--well); padding:6px; }
 #npc-reconcile-task .nr-summary-diff { margin:10px 0; }
 #npc-reconcile-task .nr-coverage { max-height:180px; overflow:auto; padding:8px; background:var(--well); border-radius:8px; }
 @media (max-width:620px), (max-height:520px) {

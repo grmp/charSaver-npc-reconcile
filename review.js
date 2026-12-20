@@ -404,6 +404,40 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     show(ready.length ? 'ready' : pending.length ? 'pending' : 'all');
 }
 
+export function renderSummaryRetry({ main, footer, label, group, retry, maxTokens, failure, choose }) {
+    const revise = retry.action === 'revise';
+    label.textContent = 'Nothing has changed. This draft is available only while you keep this review open.';
+    el(main, 'h3', group.name + (revise ? ' · Draft needs revision' : ' · Validation interrupted'));
+    if (failure) el(main, 'p', failure, 'nr-persistent-notice');
+    el(main, 'p', revise
+        ? 'The draft did not pass review. The model can use these findings and the original updates to revise it, then check it again.'
+        : 'The draft passed local checks. Retry the model check without generating another draft.', 'nr-help');
+    const findings = el(main, 'ul', '', 'nr-findings');
+    for (const issue of retry.issues) el(findings, 'li', issue);
+    const details = el(main, 'details');
+    el(details, 'summary', 'Inspect draft');
+    let preview;
+    try { preview = JSON.parse(retry.draft)?.content; } catch { /* Show the incomplete response as plain text. */ }
+    el(details, 'pre', typeof preview === 'string' ? preview : retry.draft);
+    const field = el(main, 'label', 'Output token limit for this attempt ', 'nr-limit');
+    const limit = el(field, 'input', '', 'text_pole');
+    limit.type = 'number';
+    limit.min = '1';
+    limit.max = '128000';
+    limit.value = String(maxTokens);
+    if (retry.issues.some(issue => /JSON|token limit|token estimate|coverage is incomplete/i.test(issue)))
+        el(main, 'p', 'If the response was cut off, try a higher limit supported by your model. This may increase cost.', 'nr-help');
+    el(footer, 'div', revise ? 'Up to 2 paid requests' : '1 paid request', 'nr-selection');
+    const actions = el(footer, 'div', '', 'nr-actions');
+    button(actions, 'Discard draft', () => choose('discardDraft'));
+    const retryButton = button(actions, revise ? 'Revise and validate' : 'Retry validation',
+        () => choose({ type: 'retrySummary', maxTokens: Number(limit.value) }), 'nr-primary');
+    limit.oninput = () => {
+        const value = Number(limit.value);
+        retryButton.disabled = !Number.isSafeInteger(value) || value < 1 || value > 128000;
+    };
+}
+
 export function renderSummaryProposal({ main, footer, label, group, state, result, template, choose }) {
     main.replaceChildren();
     footer.replaceChildren();

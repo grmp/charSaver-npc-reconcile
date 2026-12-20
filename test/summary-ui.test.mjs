@@ -55,6 +55,7 @@ const data = { entries: {
 } };
 const storage = new Map(), warnings = [], confirmations = [], requests = [], requestOptions = [],
     connectionTests = [], writes = [];
+const streamingGate = Promise.withResolvers();
 let freshGate = null, generationMode = 'valid';
 const c = {
     extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
@@ -115,6 +116,16 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             }
             requests.push(messages);
             requestOptions.push(options);
+            if (generationMode === 'recovery') {
+                if (requests.length === 2) return { content: '{"valid":' };
+                if (requests.length === 3) return { content: JSON.stringify({ valid: false, issues: ['Missing synthetic detail'] }) };
+                if (requests.length === 4) {
+                    const { draft, issues } = JSON.parse(messages[1].content);
+                    assert.deepEqual(issues, ['Missing synthetic detail']);
+                    assert.equal(maxTokens, 200);
+                    return { content: draft.replace('Synthetic preserved fact', 'Synthetic preserved fact and missing detail') };
+                }
+            }
             if (requests.length === 1) {
                 const { state } = JSON.parse(messages[1].content);
                 assert.ok(state.updates.some(update => update.unparsed === true
@@ -124,11 +135,18 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
                     + '- Relationships=\n  - Marcus= role=partner; trust=high\n'
                     + '- Beliefs= Synthetic preserved fact\n</npc_update>';
                 const uncertain = generationMode === 'uncertainty';
-                return { content: JSON.stringify({ content,
+                const answer = { content: JSON.stringify({ content,
                     warnings: uncertain ? ['Synthetic uncertainty'] : [],
                     coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: 'Synthetic evidence' })),
                 }), usage: { input_tokens: 10, output_tokens: 5 },
                 reasoning: uncertain ? 'Synthetic uncertainty thinking' : 'Synthetic generation thinking' };
+                if (uncertain) return answer;
+                return async function* () {
+                    yield { text: '', state: { reasoning: 'Synthetic generation' } };
+                    await streamingGate.promise;
+                    yield { text: answer.content.slice(0, 10), state: { reasoning: answer.reasoning } };
+                    yield { text: answer.content, state: { reasoning: answer.reasoning } };
+                };
             }
             return { content: JSON.stringify({ valid: true, issues: [] }), usage: { input_tokens: 10, output_tokens: 2 },
                 reasoning: 'Synthetic validation thinking' };
@@ -162,13 +180,20 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     const create = find('Create summary');
     assert.equal(create.disabled, false);
     create.onclick();
+    await until(() => find('Thinking…'));
+    assert.equal(find('Model thinking').parent.open, true);
+    assert.ok(modal().tree.some(element => element.textContent.endsWith('Synthetic generation')));
+    assert.equal(requests.length, 1);
+    assert.equal(writes.length, 0);
+    assert.equal(find('Apply summary'), undefined);
+    streamingGate.resolve();
     await until(() => find('Apply summary'));
     assert.equal(requests.length, 2);
-    assert.ok(requestOptions.every(options => options.extractData === false));
+    assert.ok(requestOptions.every(options => options.extractData === false && options.stream === true));
     assert.equal(writes.length, 0);
     assert.ok(modal().tree.some(element => element.textContent === 'Proposed summary'));
     assert.ok(modal().tree.some(element => element.textContent.includes('Validate · request 2/2 · complete')));
-    assert.ok(modal().tree.some(element => element.textContent.includes('Provider reasoning · post-response, not live')));
+    assert.equal(find('Model thinking').parent.open, false);
     assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic generation thinking')));
     assert.ok(modal().tree.some(element => element.textContent.includes('Synthetic validation thinking')));
     find('Apply summary').onclick();
@@ -271,6 +296,38 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     find('Close / cancel').onclick();
     await uncertainRun;
     assert.ok(!input.disabled && !form.inert && !modal());
+    requests.length = 0;
+    generationMode = 'recovery';
+    const recoveryRun = find('Scan now').onclick();
+    await until(() => find('NPC summaries'));
+    find('NPC summaries').onclick();
+    await until(() => find('Create summary'));
+    find('Create summary').onclick();
+    await until(() => find('Retry validation'));
+    assert.equal(requests.length, 2);
+    assert.ok(modal().tree.some(node => node.textContent.includes('appears cut off')));
+    assert.equal(find('Apply summary'), undefined);
+    find('Retry validation').onclick();
+    await until(() => find('Revise and validate'));
+    assert.equal(requests.length, 3);
+    assert.ok(find('Missing synthetic detail'));
+    assert.equal(find('Apply summary'), undefined);
+    const limit = modal().tree.find(node => node.type === 'number');
+    limit.value = '200';
+    limit.oninput();
+    find('Revise and validate').onclick();
+    await until(() => find('Apply summary'));
+    const inputs = requests.map(messages => JSON.parse(messages[1].content));
+    assert.deepEqual(inputs.map(item => item.task), ['generate_summary', 'validate_summary',
+        'validate_summary', 'revise_summary', 'validate_summary']);
+    assert.deepEqual(inputs[1], inputs[2]);
+    assert.match(inputs[4].proposal.content, /missing detail/);
+    assert.equal(writes.length, uncertainWrites);
+    assert.equal(c.extensionSettings.npcReconcile.summaryTokens, 100);
+    assert.ok(confirmations.some(text => text.includes('validation only? 1 paid request')));
+    assert.ok(confirmations.some(text => text.includes('revision and independent validation')));
+    find('Close / cancel').onclick();
+    await recoveryRun;
     generationMode = 'valid';
     delete globalThis.__summaryService;
 });

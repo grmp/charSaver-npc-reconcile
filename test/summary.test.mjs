@@ -4,7 +4,7 @@ import { analyze, canonical, summaryComment } from '../analysis.js';
 import { evidence } from '../decision.js';
 import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
-import { generateSummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
+import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
     restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
@@ -802,4 +802,81 @@ test('host creation verifies one new UID and rejects concurrent changes', async 
             assert.equal(Object.keys(created.data.entries).length, Object.keys(data.entries).length + 1);
         }
     }
+});
+
+test('profile streaming consumes cumulative snapshots and keeps display data separate', async () => {
+    const snapshots = [];
+    const service = { sendRequest: async () => async function* () {
+        const state = { reasoning: 'Synthetic' };
+        yield { state, text: '' };
+        state.reasoning += ' thoughts';
+        yield { state, text: 'a' };
+        yield { state, text: 'abc' };
+    } };
+    const config = { service, profileId: 'p1', maxTokens: 100, timeout: 1 };
+    const messages = [{ role: 'user', content: 'Synthetic' }];
+    const response = await requestProfile(config, messages, null, event => snapshots.push(event));
+    assert.equal(response.text, 'abc');
+    assert.deepEqual(snapshots, [
+        { reasoning: 'Synthetic', characters: 0 },
+        { reasoning: 'Synthetic thoughts', characters: 1 },
+        { reasoning: 'Synthetic thoughts', characters: 3 },
+    ]);
+    service.sendRequest = async () => async function* () { yield { text: 'abc' }; };
+    await requestProfile(config, messages, null, event => snapshots.push(event));
+    assert.deepEqual(snapshots.at(-1), { reasoning: '', characters: 3 });
+});
+
+test('failed or cancelled streams never accept partial output or retry', async () => {
+    let calls = 0;
+    const service = { sendRequest: async () => {
+        calls++;
+        return async function* () {
+            yield { text: '{"valid":true}' };
+            throw Error('Synthetic private data');
+        };
+    } };
+    const config = { service, profileId: 'p1', maxTokens: 100, timeout: 1 };
+    const messages = [{ role: 'user', content: 'Synthetic' }];
+    await assert.rejects(requestProfile(config, messages, null, () => {}),
+        { message: 'Summary connection or response failure' });
+    const controller = new AbortController();
+    await assert.rejects(requestProfile(config, messages, controller.signal, () => controller.abort()),
+        { name: 'AbortError' });
+    assert.equal(calls, 2);
+});
+
+test('incomplete coverage and malformed JSON require revision before validation', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const complete = proposal(state);
+    const missing = JSON.stringify({ ...complete, coverage: complete.coverage.slice(1) });
+    assert.throws(() => parseSummaryProposal(missing, state), error =>
+        error.message.includes(complete.coverage[0].id));
+    for (const draft of [missing, '{"content":"partial']) {
+        let retry;
+        await assert.rejects(generateSummary(state, {}, null, async () => ({ text: draft })), error => {
+            retry = error.retry;
+            return retry.action === 'revise' && retry.draft === draft;
+        });
+        const tasks = [];
+        await assert.rejects(retrySummary(state, retry, {}, null, async (_, messages) => {
+            const input = JSON.parse(messages[1].content);
+            tasks.push(input.task);
+            if (tasks.length === 1) {
+                assert.equal(input.draft, draft);
+                assert.deepEqual(input.state, state);
+                return { text: JSON.stringify(complete) };
+            }
+            return { text: '{"valid":false,"issues":["Still missing"]}' };
+        }), error => error.retry.action === 'revise' && error.retry.issues[0] === 'Still missing');
+        assert.deepEqual(tasks, ['revise_summary', 'validate_summary']);
+    }
+});
+
+test('explicit length stop blocks even parseable output and keeps the draft for revision', async () => {
+    const state = summaryEvidence(group(fixture())).state;
+    const content = JSON.stringify(proposal(state));
+    const service = { sendRequest: async () => ({ choices: [{ finish_reason: 'length', message: { content } }] }) };
+    await assert.rejects(generateSummary(state, { service, profileId: 'p1', maxTokens: 100, timeout: 1 }, null),
+        error => error.retry.action === 'revise' && error.retry.draft === content && /token limit/.test(error.message));
 });
