@@ -25,7 +25,7 @@ export const assessmentMark = async group => ({
 });
 
 const markedConclusion = decision => typeof decision?.evidenceMark === 'string' && decision.evidenceMark.length > 0
-    && settled(decision.scores);
+    && Array.isArray(decision.removals) && decision.removals.every(Number.isSafeInteger) && settled(decision.scores);
 
 export async function carryDecisions(previous, scan) {
     let reused = 0;
@@ -36,7 +36,14 @@ export async function carryDecisions(previous, scan) {
         if (!old || old.mark !== mark.mark || canonical(mark.candidates) !== canonical(old.candidates)) continue;
         for (const row of group.candidates) {
             const decision = old.decisions[row.entry.uid];
-            if (markedConclusion(decision)) { row.decision = decision; row.reused = true; reused++; }
+            if (!markedConclusion(decision)) continue;
+            const state = evidence(group, row, decision.removals);
+            const evidenceMark = state ? await hash(state) : null;
+            if (evidenceMark && decision.evidenceMark === evidenceMark) {
+                row.decision = decision;
+                row.reused = true;
+                reused++;
+            }
         }
     }
     return reused;

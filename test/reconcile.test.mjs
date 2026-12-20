@@ -438,6 +438,23 @@ test('legacy and stale evidence marks cannot skip paid assessment',async()=>{
     await evaluate(stale,stale.candidates,config,null,()=>{},()=>{},counting);
     assert.equal(calls,6);
 });
+test('carry validates evidence hashes before automatic reuse',async()=>{
+    const data = clean(), first = analyze(data,2);
+    await evaluate(first.groups[0],first.groups[0].candidates,config,null,()=>{},()=>{},ok);
+    const mark = await assessmentMark(first.groups[0]);
+    mark.decisions[1].evidenceMark = 'stale';
+    const store = {book:'B',groups:new Map([[first.groups[0].name,mark]])};
+    const restored = parseAssessment(JSON.parse(JSON.stringify(serializeAssessment(store))));
+    const carried = analyze(structuredClone(data),2);
+    assert.equal(await carryDecisions(restored,carried),1);
+    assert.equal(carried.groups[0].candidates[0].decision,undefined);
+    assert.equal(needsAutomaticAssessment(carried.groups[0]),true);
+    let calls = 0;
+    await evaluate(carried.groups[0],carried.groups[0].candidates,config,null,()=>{},()=>{},
+        async()=>{ calls++; return ok(); });
+    assert.equal(calls,1);
+    assert.equal(needsAutomaticAssessment(carried.groups[0]),false);
+});
 test('incremental recording keeps finished decisions across an aborted pass',async()=>{
     const data = clean();
     const store = emptyAssessment('B');

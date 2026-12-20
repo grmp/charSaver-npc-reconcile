@@ -249,7 +249,7 @@ function start() {
     function session(scope) {
         const controller = new AbortController();
         const version = revision;
-        const task = { scope, controller, writing: false };
+        const task = { scope, controller, writing: false, revision: version };
         task.guard = () => {
             task.controller.signal.throwIfAborted();
             ensure(idle() && version === revision && canonical(target(context(), scope.scope === 'Manual' ? scope.book : '')) === canonical(scope));
@@ -300,11 +300,12 @@ function start() {
                     pruneAssessment(assessed, scope.book, scan);
                     persistAssessment();
                 }
-                if (settings.paid && key) cached = { book: scope.book, bookFingerprint: fingerprint, scan, scope };
                 const marks = new Map();
                 for (const group of scan.groups) marks.set(group.name, await assessmentMark(group));
                 const noticeFingerprint = await hash([...marks].map(([name, mark]) => [name, mark.mark, mark.candidates]));
                 task.guard();
+                if (settings.paid && key) cached = { book: scope.book, bookFingerprint: fingerprint,
+                    scan, scope, revision: task.revision };
                 const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
                 if (candidates && noticeFingerprint + ':' + candidates !== lastNotice) {
                     lastNotice = noticeFingerprint + ':' + candidates;
@@ -368,9 +369,11 @@ function start() {
                     dialog.showModal();
                     task.data = await fresh(context(), scope.book);
                     task.guard();
-                    const useCached = cached && canonical(cached.scope) === canonical(scope)
-                        && cached.bookFingerprint === await hash(task.data);
-                    const scan = useCached ? structuredClone(cached.scan) : analyze(task.data, settings.recent);
+                    const cache = cached;
+                    const useCached = cache && cache.revision === revision && canonical(cache.scope) === canonical(scope)
+                        && cache.bookFingerprint === await hash(task.data);
+                    task.guard();
+                    const scan = useCached ? structuredClone(cache.scan) : analyze(task.data, settings.recent);
                     if (!useCached) await carryDecisions(assessed?.book === scope.book ? assessed : null, scan);
                     cached = null;
                     await audit;

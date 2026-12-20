@@ -66,7 +66,7 @@ async function until(predicate) {
 }
 const candidateNotices = () => notices.filter(text => text.includes('structural candidates'));
 
-test('ignored-entry edits preserve manual assessment reuse and candidate notifications', async () => {
+test('ignored-entry edits preserve reuse and model changes invalidate in-flight caches', async () => {
     registerHooks({ resolve(specifier, context, next) {
         if (specifier === '../../../../script.js')
             return { shortCircuit: true, url: 'data:text/javascript,export const isGenerating=()=>false' };
@@ -116,6 +116,39 @@ test('ignored-entry edits preserve manual assessment reuse and candidate notific
     c.chat.push({ is_system: false });
     await eventSource.emit('CHAT_CHANGED');
     await until(() => assessments === 2);
-    c.extensionSettings.npcReconcile.auto = false;
+    await until(() => candidateNotices().length === 2);
+
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let releaseDigest, pauseDigest = true;
+    crypto.subtle.digest = async (algorithm, bytes) => {
+        let value;
+        try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
+        if (pauseDigest && Array.isArray(value) && value[0] === '6.4' && value[1] === 4 && Array.isArray(value[2])) {
+            pauseDigest = false;
+            await new Promise(resolve => { releaseDigest = resolve; });
+        }
+        return originalDigest(algorithm, bytes);
+    };
+    try {
+        c.chat.push({ is_system: false });
+        await eventSource.emit('CHAT_CHANGED');
+        await until(() => typeof releaseDigest === 'function');
+        const model = body.tree.find(element => element.type === 'text');
+        model.value = 'other-model';
+        model.onchange();
+        c.extensionSettings.npcReconcile.auto = false;
+        releaseDigest();
+        await until(() => body.tree.some(element => element.textContent === 'Scan unavailable. Check selection and connection.'));
+        const manual = find('Scan now').onclick();
+        await until(() => find('Assess candidates') || find('Reassess candidates')
+            || find('Select eligible')?.hidden === false);
+        assert.equal(find('Select eligible')?.hidden === false, false);
+        find('Close / cancel').onclick();
+        await manual;
+    } finally {
+        releaseDigest?.();
+        crypto.subtle.digest = originalDigest;
+        c.extensionSettings.npcReconcile.auto = false;
+    }
     assert.deepEqual(warnings, []);
 });
