@@ -162,11 +162,12 @@ export async function createSummaryBatch(scope, group, state, content, template)
 async function writeField(expected, uid, field, value, io, item, status = 'writing') {
     await io.check(expected);
     io.beforeDispatch?.();
-    if (item) { item.status = status; io.persist(); }
+    if (item) { item.status = status; item.field = field; io.persist(); }
     expected.entries[uid][field] = structuredClone(value);
     await io.set(uid, field, encodeValue(value), expected);
     await io.verify(expected);
     io.guard();
+    if (item) delete item.field;
     io.persist();
 }
 
@@ -294,6 +295,29 @@ export function unresolvedSummaryBatches(history, book) {
             || batch.items.some(item => item.status !== 'restored');
         return true;
     });
+}
+
+// Read-only comparison. Journal status alone cannot tell whether a dispatched save landed.
+export async function inspectSummaryBatch(batch, data) {
+    const created = batch.items.find(item => item.operation === 'create');
+    const originals = batch.items.filter(item => item.operation === 'disable');
+    const uid = batch.summaryUid;
+    if (!Number.isSafeInteger(uid) || created?.uid !== uid || !originals.length
+        || originals.length + 1 !== batch.items.length
+        || new Set(batch.items.map(item => item.uid)).size !== batch.items.length) return null;
+    const entry = data.entries[uid];
+    const state = entry?.uid !== uid ? 'missing' : entry.disable === true ? 'inactive'
+        : entry.disable === false ? 'active' : 'unknown';
+    const changed = [];
+    for (const item of originals) {
+        const source = data.entries[item.uid];
+        if (!Number.isSafeInteger(item.uid) || source?.uid !== item.uid || source.disable !== false
+            || await hash(source) !== item.fingerprint) changed.push(item.uid);
+    }
+    const stoppedEarly = batch.status === 'interrupted' && ['creating', 'writing', 'created'].includes(created.status)
+        && originals.every(item => item.status === 'pending');
+    return { uid, state, changed, count: originals.length, stoppedEarly,
+        canKeep: stoppedEarly && !changed.length && state === 'inactive' };
 }
 
 export function resolveSummaryBatch(batch, log) {

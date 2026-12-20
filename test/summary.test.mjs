@@ -7,7 +7,7 @@ import { requestProfile, supportedProfiles } from '../profile-connection.js';
 import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
 import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
-    restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
+    inspectSummaryBatch, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
 const block = (timestamp, body = relationships(), name = 'Lena') =>
@@ -700,6 +700,24 @@ test('a later compaction replaces the previous summary and restores only the lat
     assert.equal(io.stored.entries[6].disable, false);
     assert.deepEqual(io.stored.entries[1], firstSource);
 });
+test('an unfinished summary can be left inactive only with intact originals', async () => {
+    const data = fixture(), io = fakeIO(data), { batch, state, content, template } = await preparation(data);
+    io.failWhen = (_, field) => field === 'content';
+    await assert.rejects(applySummary({ batch, name: 'Lena', state, content, template, data, io }), /Injected/);
+    const inspect = () => inspectSummaryBatch(batch, io.stored);
+    assert.equal(batch.items[0].field, 'content');
+    assert.equal((await inspect()).canKeep, true);
+    const entry = io.stored.entries[batch.summaryUid];
+    entry.disable = false;
+    assert.equal((await inspect()).canKeep, false);
+    entry.disable = true;
+    io.stored.entries[1].comment += ' edited';
+    assert.deepEqual((await inspect()).changed, [1]);
+    assert.equal((await inspect()).canKeep, false);
+    delete io.stored.entries[batch.summaryUid];
+    assert.equal((await inspect()).state, 'missing');
+});
+
 test('interruption after activation never auto-restores a partial summary batch', async () => {
     const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
     io.failWhen = (uid, field, value) => uid === 2 && field === 'disable' && value === 'true';

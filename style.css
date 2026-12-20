@@ -172,3 +172,10 @@
     #npc-reconcile-task { overflow:auto; }
     #npc-reconcile-task main { flex:none; overflow:visible; }
 }
+
+#npc-reconcile-task .nr-recovery {
+    padding:14px; margin-bottom:12px; background:var(--tile); border:1px solid var(--line);
+    border-left:3px solid #ffd379; border-radius:8px; overflow-wrap:anywhere;
+}
+#npc-reconcile-task .nr-recovery h3 { margin:0 0 8px; }
+#npc-reconcile-task .nr-recovery details { margin-top:12px; color:var(--soft); }

@@ -18,6 +18,37 @@ export function button(parent, label, action, cls = '') {
     return b;
 }
 
+export function renderSummaryRecovery(main, batch, report, choose) {
+    const card = el(main, 'section', '', 'nr-recovery');
+    el(card, 'h3', report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
+    const writing = batch.items.find(item => item.field);
+    if (writing) el(card, 'div', 'Last unconfirmed field · UID ' + writing.uid + ' · ' + writing.field);
+    if (report) {
+        const { uid, state, count, changed } = report;
+        el(card, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
+        el(card, 'p', changed.length ? (count - changed.length) + ' of ' + count
+            + ' originals are active and unchanged. Check these originals in World Info (changed, inactive or missing) · '
+            + changed.join(', ') : 'All ' + count + ' originals are active and unchanged.');
+    } else {
+        el(card, 'p', 'The saved state could not be verified. Check again before proceeding.');
+    }
+    if (report?.canKeep) {
+        el(card, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
+        button(card, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }), 'nr-primary');
+    } else {
+        el(card, 'p', 'Reload the page to leave this dialog. Open World Info and select “' + batch.book + '”.');
+        el(card, 'p', report?.stoppedEarly && !report.changed.length && report.state === 'active'
+            ? 'Inspect UID ' + report.uid + '. If it is the unfinished entry from this attempt, disable only that entry. Leave the originals active.'
+            : 'Inspect the listed entries. Make sure the full story is covered by active entries without duplication. If unsure, leave the attempt open.');
+        el(card, 'p', 'Return to NPC Reconcile → Reconciliation history. Acknowledge only after checking the result. This updates local history only.');
+        button(card, 'Acknowledge manual resolution', () => choose({ type: 'resolveSummary', batch }));
+    }
+    const details = el(card, 'details');
+    el(details, 'summary', 'Operation details · ' + batch.time);
+    el(details, 'small', batch.id);
+    for (const item of batch.items) el(details, 'div', 'UID ' + item.uid + ' · ' + item.operation + ' · ' + item.status);
+}
+
 const states = { ready: 'Eligible', pending: 'To assess', protected: 'Protected', all: 'All' };
 const reasons = {
     fullySuperseded: 'Assessment could not confirm full replacement',

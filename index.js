@@ -4,10 +4,10 @@ import { connection, assess } from './decision.js';
 import { fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
-import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, ensure, evaluate, Gate, lockChat, chatScanDecision, restorable, selectionRequestLimit, selectionSets, settleSelection } from './workflow.js';
 
-import { button, el, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
+import { button, el, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -381,6 +381,7 @@ function start() {
                                 try { reviewResult = await review(current); }
                                 catch (error) { outcome ??= error; }
                             }
+                            if (reviewResult?.type === 'summary-resolved') outcome = null;
                             latestLog = journal(context());
                             const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book);
                             resolutionRequired ||= latestUnresolved.length > 0;
@@ -405,7 +406,7 @@ function start() {
                                 continue;
                             }
                             resolutionRequired = true;
-                            reason = [...latestUnresolved.map(batch => 'batch ' + batch.id), evidenceProblem]
+                            reason = [latestUnresolved.length ? 'Summary needs review' : '', evidenceProblem]
                                 .filter(Boolean).join(' · ') + '. Chat remains locked until manual resolution or page reload.';
                         } catch (error) {
                             outcome ??= error;
@@ -520,7 +521,17 @@ function start() {
         const selected = new Set();
         const writeNotice = blockedReason ? ' · ' + blockedReason
             : writable ? '' : ' · Review only. Import monitoring, storage, lock or field command unavailable.';
+        async function savedStateMatches() {
+            try {
+                await task.check();
+                const cachedBook = await context().loadWorldInfo(scope.book);
+                task.guard();
+                return canonical(cachedBook) === canonical(data);
+            } catch { return false; }
+        }
+        const reports = new Map();
         const action = () => new Promise(resolve => {
+            if (signal.aborted) return resolve('close');
             const stop = () => resolve('close');
             const choose = value => {
                 signal.removeEventListener('abort', stop);
@@ -538,6 +549,14 @@ function start() {
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
                 const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
                 if (!batches.length) el(main, 'p', 'No operations recorded for this lorebook in this browser.');
+                if (unresolved.length) {
+                    label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
+                    activity.hidden = true;
+                    for (const batch of [...unresolved].reverse())
+                        renderSummaryRecovery(main, batch, reports.get(batch), choose);
+                    button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
+                    return;
+                }
                 const last = batches.find(b => b.items.some(i => i.status === 'verified'));
                 if (last) button(footer, 'Undo last reconciliation', () => choose(last)).disabled
                     = !historyWritable || Boolean(blockedReason);
@@ -546,10 +565,8 @@ function start() {
                     el(main, 'small', batch.id);
                     for (const item of batch.items) el(main, 'div', 'UID ' + item.uid + ' · '
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
-                    if (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status)))
+                    if (batch.status !== 'resolved' && batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status)))
                         el(main, 'p', 'Unresolved or unconfirmed change. Inspect these UIDs in World Info. Automatic restoration is blocked.');
-                    if (unresolved.includes(batch)) button(main, 'Acknowledge manual resolution',
-                        () => choose({ type: 'resolveSummary', batch }));
                     button(main, batch.kind === 'summary' ? 'Undo summary compaction' : 'Restore verified entries',
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
                             || !batch.items.some(i => i.status === 'verified');
@@ -750,7 +767,14 @@ function start() {
         }
         while (!signal.aborted) {
             task.guard();
+            if (historyMode && !reports.size) {
+                const batches = unresolvedSummaryBatches(log?.history || [], scope.book);
+                if (batches.length && await savedStateMatches()) {
+                    for (const batch of batches) reports.set(batch, await inspectSummaryBatch(batch, data));
+                }
+            }
             const choice = await action();
+            if (choice === 'refreshHistory') return;
             if (choice === 'close') return;
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
@@ -758,7 +782,10 @@ function start() {
                 if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
-                    if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
+                    if (choice.keep) {
+                        if (!confirm('Keep all originals active and leave UID ' + batch.summaryUid
+                            + ' inactive? This closes the attempt in local history only. No lorebook changes or model requests.')) continue;
+                    } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
                         + batch.items.map(item => item.uid).join(', '))) continue;
                     ensure(navigator.locks, 'Resolution lock unavailable');
                     const resolved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
@@ -768,12 +795,18 @@ function start() {
                             && candidate.book === scope.book);
                         ensure(current?.status === batch.status && canonical(current.items) === canonical(batch.items),
                             'Summary batch changed. Review it again before resolution.');
+                        if (choice.keep) {
+                            if (!(await inspectSummaryBatch(current, data))?.canKeep || !await savedStateMatches())
+                                return 'refresh';
+                            task.guard();
+                        }
                         resolveSummaryBatch(current, latest);
                         return true;
                     });
+                    if (resolved === 'refresh') { notify('Saved state changed. Check the entries again.'); return; }
                     if (!resolved) { notify('Another tab is writing this book. Resolution was not acknowledged.'); continue; }
-                    notify('Manual resolution acknowledged. Run a fresh scan before writing.');
-                    return;
+                    notify('History updated. Run a fresh scan before writing.');
+                    return { type: 'summary-resolved' };
                 }
                 if (choice === 'discardDraft' && pendingDraft) {
                     pendingDraft = null;
