@@ -120,7 +120,7 @@ async function selectCombinedOverrides() {
     assert.equal(activationButton().disabled, false);
 }
 
-test('combined overrides require explicit approval, preserve sources and revalidate at Apply', async () => {
+test('combined overrides preserve sources and scope the post-apply scan to the applied NPC', async () => {
     registerHooks({ resolve(specifier, context, next) {
         if (specifier === '../../../../script.js')
             return { shortCircuit: true, url: 'data:text/javascript,export const isGenerating=()=>false' };
@@ -166,6 +166,9 @@ test('combined overrides require explicit approval, preserve sources and revalid
     await eventSource.emit('APP_READY');
     await until(() => find('Summary connection · Configured'));
 
+    data.entries[3] = entry(3, malformedBlock().replace('name="Lena"', 'name="Other"'), 3);
+    data.entries[4] = entry(4, cleanBlock(2).replace('name="Lena"', 'name="Other"'), 4);
+    const unrelatedContent = data.entries[3].content;
     const run = find('Scan now').onclick();
     await selectCombinedOverrides();
     rawButton().onclick();
@@ -184,6 +187,7 @@ test('combined overrides require explicit approval, preserve sources and revalid
     assert.ok(modal().tree.some(element => element.textContent.startsWith('Activation override:')));
     const originalContent = [data.entries[1].content, data.entries[2].content];
     find('Apply summary').onclick();
+    await until(() => !modal());
     await run;
     const uid = Number(writes.find(write => write[0] === 'create')[1]);
     assert.equal(data.entries[uid].comment, summaryComment('Lena'));
@@ -195,6 +199,8 @@ test('combined overrides require explicit approval, preserve sources and revalid
     assert.equal(data.entries[1].order, 1);
     assert.equal(data.entries[2].order, 2);
     assert.deepEqual([data.entries[1].content, data.entries[2].content], originalContent);
+    assert.equal(data.entries[3].content, unrelatedContent);
+    assert.equal(data.entries[3].disable, false);
     assert.ok(confirmations.some(message => message.includes('Activation override for the new summary only')
         && message.includes('Raw-evidence overrides used for generation only')));
     const journalKey = [...storage.keys()].find(key => key.startsWith('npc-reconcile-journal:'));

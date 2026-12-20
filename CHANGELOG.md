@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add explicitly confirmed summary-only overrides for activation template conflicts and malformed relationship blocks, with combined selection, sanitized journal metadata and Apply-time revalidation; source content, source activation and all other protections remain unchanged.
+- Scope the closing evidence scan after successful summary Apply to the applied NPC plus book-wide identity and host gates; other exit paths retain the full-book scan.
 - Replace blanket equal-timestamp blocking with lossless tieGroups raw evidence, presentation-only ordering and targeted assessment protections while keeping invalid timestamps and active-summary boundaries fatal.
 - Add a lossless offset-preserving parser with raw segments, structured issues and tolerant regular-read variants while keeping summary validation strict.
 - Scope evidence protection through entry and replacement dependencies, excluding issue-bearing blocks from structural witnesses.

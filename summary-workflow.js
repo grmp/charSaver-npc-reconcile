@@ -222,10 +222,13 @@ export function summaryGroup(scan, name) {
     return group;
 }
 
-export function summaryScanProblem(scan) {
+export function summaryScanProblem(scan, onlyName = null) {
     const identityProblem = summaryIdentityProblem(scan);
     if (identityProblem) return identityProblem;
-    for (const group of scan.groups) {
+    const groups = onlyName === null ? scan.groups
+        : scan.groups.filter(candidate => candidate.name === onlyName);
+    if (onlyName !== null && groups.length !== 1) return 'Summary evidence unavailable';
+    for (const group of groups) {
         const problem = summaryBlockerReason(group);
         if (problem) return problem;
         const rawProblem = summaryRawEvidenceProblem(group);

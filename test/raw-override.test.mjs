@@ -209,12 +209,25 @@ test('book-wide identity problems block an otherwise valid selected summary grou
     data.entries[4] = entry(4, block(stamp(4)).replace('name="Lena"', 'name="Other"'));
     const scan = analyze(data, 0), selected = scan.groups.find(candidate => candidate.name === 'Lena');
     assert.equal(summaryIdentityProblem(scan), 'Unresolved update identity in this book');
+    assert.equal(summaryScanProblem(scan, 'Lena'), 'Unresolved update identity in this book');
     assert.throws(() => summaryGroup(scan, 'Lena'), /Unresolved update identity in this book/);
     const built = summaryEvidence(selected, Infinity, [overrideFor(selected)]);
     assert.ok(built.state, built.reason);
     const clean = analyze(fixture(), 0);
     assert.equal(summaryIdentityProblem(clean), '');
     assert.equal(summaryGroup(clean, 'Lena').name, 'Lena');
+});
+
+test('summary scan scope ignores only unrelated NPC evidence', () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), cleanBody('low'));
+    data.entries[3] = entry(3, block(stamp(3), malformedBody).replace('name="Lena"', 'name="Other"'));
+    data.entries[4] = entry(4, block(stamp(4)).replace('name="Lena"', 'name="Other"'));
+    const scan = analyze(data, 0);
+    assert.match(summaryScanProblem(scan), /Malformed relationship/);
+    assert.equal(summaryScanProblem(scan, 'Lena'), '');
+    assert.match(summaryScanProblem(scan, 'Other'), /Malformed relationship/);
+    assert.equal(summaryScanProblem(scan, 'Missing'), 'Summary evidence unavailable');
 });
 
 test('raw overrides require coverage reasons, preserve strict output and reach both prompts', () => {

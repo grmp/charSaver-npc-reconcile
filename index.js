@@ -362,12 +362,12 @@ function start() {
                         blockedReason, historyMode, main, footer, steps, label, progress }, outcome,
                         resolutionRequired = Boolean(unresolved.length), reason = blockedReason, refreshOnly = false;
                     while (true) {
-                        let latestLog = current.log, resolutionScan = current.scan;
+                        let latestLog = current.log, resolutionScan = current.scan, reviewResult;
                         const skipReview = refreshOnly;
                         refreshOnly = false;
                         try {
                             if (!skipReview) {
-                                try { await review(current); }
+                                try { reviewResult = await review(current); }
                                 catch (error) { outcome ??= error; }
                             }
                             latestLog = journal(context());
@@ -376,7 +376,8 @@ function start() {
                             task.data = await fresh(context(), scope.book);
                             task.guard();
                             resolutionScan = analyze(task.data, settings.recent);
-                            const evidenceProblem = summaryScanProblem(resolutionScan);
+                            const evidenceProblem = summaryScanProblem(resolutionScan,
+                                reviewResult?.type === 'summary-applied' ? reviewResult.name : null);
                             if (!latestUnresolved.length && !evidenceProblem) break;
                             resolutionRequired = true;
                             reason = [...latestUnresolved.map(batch => 'batch ' + batch.id), evidenceProblem]
@@ -609,7 +610,7 @@ function start() {
                 newUid = applied.uid;
             });
             notify('Summary compaction complete · UID ' + newUid);
-            return true;
+            return { type: 'summary-applied', name: group.name };
         }
         while (!signal.aborted) {
             task.guard();
@@ -640,7 +641,11 @@ function start() {
                     await compact(choice.group, choice.activationOverride ?? null, choice.rawOverrides ?? []);
                     continue;
                 }
-                if (choice === 'applySummary') { if (await applyProposal()) return; continue; }
+                if (choice === 'applySummary') {
+                    const applied = await applyProposal();
+                    if (applied) return applied;
+                    continue;
+                }
                 if (proposal && choice === 'review') { proposal = null; continue; }
                 if (choice === 'history' || choice === 'review') { historyMode = choice === 'history'; continue; }
                 if (choice === 'setup') {
