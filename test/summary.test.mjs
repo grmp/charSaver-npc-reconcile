@@ -444,6 +444,10 @@ test('authorized format repair preserves strict validation and aggregates usage'
     assert.match(authorizations[0].proposalText, /trust=/);
     assert.match(calls[0][0].content, /nonempty value/);
     assert.match(calls[1][0].content, /Repair the proposed NPC summary/);
+    for (const messages of calls) {
+        assert.match(messages[0].content, /Natural character development is desirable/);
+        assert.match(messages[0].content, /Never invent motives/);
+    }
     const repairInput = JSON.parse(calls[1][1].content);
     assert.equal(repairInput.task, 'repair_summary');
     assert.match(repairInput.error, /Malformed property/);
