@@ -108,6 +108,21 @@ test('full modal lifecycle, importer wait, assessment approval, apply, undo, cha
         assert.ok(!input.disabled && !modal());
         assert.equal(writes.length,2);
     }
+    const settings = c.extensionSettings.npcReconcile, persisted = settings.assessedCache;
+    assert.ok(persisted);
+    const password = body.tree.find(element=>element.type==='password');
+    password.value = 'next-dummy';
+    password.oninput();
+    assert.equal(settings.assessedCache,persisted);
+    const model = body.tree.find(element=>element.type==='text');
+    model.value = 'other-model';
+    model.onchange();
+    assert.equal(settings.assessedCache,null);
+    settings.assessedCache = persisted;
+    const endpoint = body.tree.find(element=>element.type==='url');
+    endpoint.value = 'https://other.invalid/api';
+    endpoint.onchange();
+    assert.equal(settings.assessedCache,null);
 });
 
 import { renderReview } from '../review.js';
@@ -231,6 +246,41 @@ test('repeated dependency sources are aggregated with full details inside the ex
     assert.ok(details.some(element=>element.textContent==='Protection sources · full list'));
     assert.equal(row.protections.length,4);
     assert.equal(row.evidenceComplete,false);
+});
+
+test('unresolved entries name their UIDs and explain the book-wide protection',()=>{
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    const broken = structuredClone(data);
+    broken.entries[9] = { uid: 9, disable: false, key: ['example'], comment: 'Update #9 for Lena',
+        content: '<npc_update name="Lena" timestamp="2025-01-01T10:09">\n- Relationships=\n  - M= trust=9\n</npc_update>\ntrailing text' };
+    const scan = analyze(broken, 1);
+    assert.equal(scan.invalid.length, 1);
+    renderReview({ scan, main, footer, label, selected: new Set(), writable: true, configured: true, usage: () => '', choose() {} });
+    const notice = main.tree.find(e => e.textContent.includes('Unresolved entries (UID 9)'));
+    assert.ok(notice);
+    assert.match(notice.textContent, /protect every NPC in this book/);
+    assert.ok(main.tree.some(e => e.textContent.includes('Unresolved entries elsewhere in this book protect every NPC')));
+});
+
+test('identified invalid entries show NPC scope without a book-wide notice',()=>{
+    const scoped = structuredClone(data);
+    scoped.entries[9] = entry(9,'<npc_update name="Lena" timestamp="2025-01-01T10:09">\n'
+        + '- Relationships=\n  - M= trust=9\n</npc_update>');
+    scoped.entries[9].uid = 99;
+    for (let uid = 10; uid <= 12; uid++) scoped.entries[uid] = entry(uid,
+        '<npc_update name="Other" timestamp="2025-01-01T10:' + String(uid).padStart(2,'0') + '">\n'
+        + '- Relationships=\n  - M= trust=' + uid + '\n</npc_update>');
+    const scan = analyze(scoped,1);
+    assert.equal(scan.invalid.length,1);
+    assert.equal(scan.invalid[0].identityName,'Lena');
+    assert.equal(scan.groups.find(group=>group.name==='Other').problem,'');
+    const main = new Element('main'), footer = new Element('footer'), label = new Element('div');
+    renderReview({scan,main,footer,label,selected:new Set(),writable:true,configured:true,usage:()=>'',choose(){}});
+    assert.ok(main.tree.some(element=>element.textContent.includes('UID 99')
+        && element.textContent.includes('protect only their identified NPC groups')));
+    assert.ok(!main.tree.some(element=>element.textContent.includes('protect every NPC in this book')));
+    main.tree.find(e=>e.tag==='small' && e.textContent==='Protected').parent.onclick();
+    assert.ok(main.tree.some(element=>element.textContent==='Lena · unresolved entries'));
 });
 
 test('automatic assessment checks shrink affected sets, keep stable NPC sets and stop at an exact approval',async()=>{

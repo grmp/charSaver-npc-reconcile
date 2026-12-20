@@ -1,4 +1,4 @@
-import { estimate } from './analysis.js';
+import { estimate, invalidScopes } from './analysis.js';
 import { scoreFailures } from './decision.js';
 import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
@@ -76,6 +76,7 @@ const reasons = {
     unresolvedConsequences: 'May contain an unresolved commitment or conflict',
     continuityRisk: 'Removing this could break continuity',
     'Current information': 'Still provides a current relationship value',
+    'Unresolved update identity in this book': 'Unresolved entries elsewhere in this book protect every NPC',
     'Other attributes': 'Contains facts beyond relationship updates',
     'Recent update': 'Inside the protected recent window',
     'Summary coverage': 'At or before the active summary coverage boundary',
@@ -91,15 +92,18 @@ const protectionScope = protection => protection.scope === 'dependency' ? ' · d
     : protection.scope === 'book' ? ' · book scope'
     : protection.scope === 'group' ? ' · NPC scope'
     : protection.scope === 'entry' ? ' · entry scope' : '';
+const protectionBase = protection => protection.message === 'Unresolved update identity in this book'
+    && protection.scope !== 'book' ? 'Unresolved update identity in this NPC'
+    : reasons[protection.message] || protection.message;
 const protectionText = protection => {
-    const base = reasons[protection.message] || protection.message;
+    const base = protectionBase(protection);
     if (protection.kind !== 'evidence') return base;
     const source = protection.sourceUid == null ? '' : ` · UID ${protection.sourceUid}`;
     const block = protection.sourceBlock ? ` · Block ${protection.sourceBlock}` : '';
     return `Unresolved evidence · ${base}${source}${block}${protectionScope(protection)}`;
 };
 const protectionGroupText = (protection, count) => {
-    const base = reasons[protection.message] || protection.message;
+    const base = protectionBase(protection);
     return protection.kind === 'evidence'
         ? `${count} × Unresolved evidence · ${base}${protectionScope(protection)}`
         : `${count} × ${base}`;
@@ -180,7 +184,7 @@ function evidence(details, row, usage, protectionLines = []) {
         el(cell, 'span', scoreNames[k]);
         el(cell, 'b', String(v) + (k === 'fullySuperseded' ? ' / ≥ 0.90' : ' / ≤ 0.10'));
     }
-    el(details, 'div', 'Assessment result' + usage(d), 'nr-help');
+    el(details, 'div', 'Assessment result' + (row.reused ? ' · reused from an earlier pass' : '') + usage(d), 'nr-help');
 }
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
@@ -332,8 +336,18 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         section.append(archive);
         return;
     }
-    const groups = [...scan.groups];
-    if (scan.invalid.length) groups.push({ name:'Unresolved entries', rows:scan.invalid, blocks:[] });
+    const invalid = invalidScopes(scan);
+    const displayInvalid = (row, scope) => ({ ...row,
+        protections: row.protections.map(protection => ({ ...protection, scope })) });
+    const scoped = new Map();
+    for (const row of invalid.group) {
+        if (!scoped.has(row.identityName)) scoped.set(row.identityName,
+            { name: row.identityName + ' · unresolved entries', rows: [], blocks: [] });
+        scoped.get(row.identityName).rows.push(displayInvalid(row, 'group'));
+    }
+    const groups = [...scan.groups, ...scoped.values()];
+    if (invalid.book.length) groups.push({ name: 'Unresolved entries · book-wide',
+        rows: invalid.book.map(row => displayInvalid(row, 'book')), blocks: [] });
     const entries = groups.flatMap(group => group.rows.map(row => ({group, row, state:classify(group,row)})));
     const ready = entries.filter(e => e.state === 'ready');
     const pending = entries.filter(e => e.state === 'pending');
@@ -347,6 +361,12 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         : pending.length ? 'The model checks whether newer updates cover the same facts. You decide what to deactivate afterwards.'
         : 'No updates to deactivate. Protected entries stay active.');
     const filters = el(main, 'div', '', 'nr-metrics');
+    if (invalid.book.length) el(main, 'p', 'Unresolved entries (UID '
+        + invalid.book.map(row => row.entry.uid).join(', ')
+        + ') protect every NPC in this book. Repair or disable them in World Info, then scan again.', 'nr-help');
+    if (invalid.group.length) el(main, 'p', 'Unresolved entries (UID '
+        + invalid.group.map(row => row.entry.uid).join(', ')
+        + ') protect only their identified NPC groups. Repair or disable them in World Info, then scan again.', 'nr-help');
     const list = el(main, 'div');
     const tabs = new Map();
     function show(key) {

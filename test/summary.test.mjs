@@ -961,6 +961,16 @@ test('allocated UID is journaled before create verification can fail', async () 
     assert.equal(prepared.batch.status, 'interrupted');
     assert.deepEqual(writes, ['create']);
 });
+test('host creation honors the configured verification window', async () => {
+    const data = fixture(), stored = structuredClone(data);
+    const context = () => ({ loadWorldInfo: async () => structuredClone(stored), SlashCommandParser: { commands: {
+        createentry: { callback: async () => '5' },
+    } } });
+    const io = hostIO({ context, scope: { book: 'Book' }, guard() {}, persist() {}, progress() {},
+        read: async () => structuredClone(stored), wait: async () => {}, verifyTimeout: .01 });
+    await io.check(stored, 'createentry');
+    await assert.rejects(io.create(stored), /could not be verified/);
+});
 test('host creation verifies one new UID and rejects concurrent changes', async () => {
     for (const concurrent of [false, true]) {
         const data = fixture(), stored = structuredClone(data);

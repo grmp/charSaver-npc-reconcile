@@ -38,7 +38,7 @@ export function observe(c, gate, changed, invalidate) {
 }
 
 export function hostIO({ context, scope, guard, persist, progress, read = fresh, expect = () => {},
-    wait = delay, created = () => {} }) {
+    wait = delay, created = () => {}, verifyTimeout = 12 }) {
     const book = scope.book;
     const command = name => context().SlashCommandParser?.commands?.[name];
     const check = async (expected, name = 'setentryfield') => {
@@ -57,7 +57,7 @@ export function hostIO({ context, scope, guard, persist, progress, read = fresh,
     };
     const metadata = data => Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'entries'));
     const verifyCreate = async (before, uid) => {
-        const deadline = Date.now() + 12000;
+        const deadline = Date.now() + verifyTimeout * 1000;
         do {
             await wait(200);
             const stored = await read(context(), book);
@@ -93,7 +93,7 @@ export function hostIO({ context, scope, guard, persist, progress, read = fresh,
         },
         async verify(expected) {
             // The host debounces persistence. Never dispatch the next UID on cache acknowledgement.
-            const deadline = Date.now()+12000;
+            const deadline = Date.now()+verifyTimeout*1000;
             do {
                 await wait(200);
                 const stored = await read(context(), book);
@@ -125,7 +125,12 @@ export function journal(c) {
     } };
 }
 
-// A later edit invalidates ownership unless a newer verified summary batch owns the disable.
+export function exportHistory(log, book) {
+    return JSON.stringify({ exported: new Date().toISOString(), book: book || null,
+        batches: log.history.filter(batch => !book || batch.book === book) }, null, 2);
+}
+
+// An observed edit permanently revokes ownership unless a newer verified summary batch owns the disable.
 export async function invalidateEdited(log, book, data) {
     let dirty = false;
     for (const [batchIndex, batch] of log.history.entries()) {

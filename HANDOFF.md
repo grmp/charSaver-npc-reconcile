@@ -4,8 +4,8 @@
 
 - `parser.js` provides the lossless offset-preserving parser, ordered raw segments and structured issues; strict mode remains separate for summary output validation.
 - `analysis.js` resolves scope, builds the evidence graph and maps complete-block properties to latest surviving witnesses with dependency-scoped protections.
-- `decision.js` builds versioned assessment packets with raw timelines, issue metadata and completeness flags, then reverses validated newest-first blocks for the oldest-first timeline.
-- `workflow.js` owns scheduling, combined assessment, evidence-hash cache marks, complete-selection preflight, sequencing, recovery eligibility and chat locking.
+- `decision.js` builds versioned assessment packets with raw timelines, issue metadata and completeness flags, reverses validated newest-first blocks for the oldest-first timeline, and marks concluded score sets as final (`settled`).
+- `workflow.js` owns scheduling, combined assessment, evidence-hash cache marks, the incremental decision store shared by manual and automatic passes (persisted in extension settings), complete-selection preflight, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
 - `summary.js` classifies summary evidence, validates standard `npc_update` content and coverage, and runs generation plus independent validation.
@@ -32,5 +32,6 @@ Read-only comparison with Villa Mirador found 98 entries, 11 profiles and 71 Kik
 6. With a disposable book and an authorized test Connection Profile, create a summary. Inspect both requests, the diff and coverage. Compare exports: only the new UID, its approved fields and the confirmed source disable flags may differ.
 7. Add a later synthetic update and update the summary. Verify that the previous summary is disabled only after the new active summary verifies, durable information survives and superseded state disappears. Undo the latest summary batch and check ordered restoration plus unresolved-batch write locking.
 8. Simulate duplicate summaries, conflicting activation settings, late timestamps, malformed model output, a lost response and an external edit. Attempt to close during a delayed resolution refresh and to resolve from a second tab while the book lock is held. Acknowledge before cleaning duplicate entries and verify that chat remains locked until a fresh coherent scan. Confirm fail-closed behavior and that uncertain writes are never automatically recovered.
+9. Assess candidates, reload, and scan again: reused rows are marked and trigger no new paid requests. Change the selection and confirm the exact-set recheck still fires. Edit only an ignored profile and confirm neither reassessment nor notification; after summary Apply, confirm an unchanged second NPC remains reused.
 
 No deployment, publication, paid calls or production writes during development.

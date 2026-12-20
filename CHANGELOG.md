@@ -15,6 +15,12 @@
 
 ## 1.5.0
 
+- Share one incremental decision store between manual and automatic passes and persist concluded decision metadata (hashes, UIDs, scores and non-content status/usage fields) in extension settings across reloads.
+- Skip paid re-assessment for concluded decisions that judged the exact same removal set; inconclusive results are retried and never persisted. Reassess candidates forces a fresh check.
+- Name book-wide and NPC-scoped unresolved UIDs separately in the review and the automatic scan status.
+- Make the save-verification window configurable (verifyTimeout, 1-60 seconds, default 12).
+- Export the reconciliation history as JSON and flag interrupted batches for manual inspection.
+- Document threshold calibration with synthetic fixtures. API key changes no longer clear cached decisions; endpoint and model changes still do.
 - Add manual NPC summary compaction using standard `npc_update` blocks and exact `Update Name Summary` comments.
 - Add a SillyTavern Connection Profile selector, strict coverage checks and independent second-request validation.
 - Add verified copy-on-write creation, explicit activation, per-UID source deactivation and failure-safe summary recovery with unresolved-batch write protection.
