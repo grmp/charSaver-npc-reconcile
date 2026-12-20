@@ -239,11 +239,34 @@ async function allocateSummary(batch, expected, io) {
     return expected;
 }
 
+// World Info coerces command arguments using the destination field's current type.
+// The scanner treats false and zero as off, and true as recursion level one.
+function destinationValues(entry, values) {
+    const field = 'delayUntilRecursion';
+    if (!Object.hasOwn(values, field)) return values;
+    const current = entry[field], target = values[field];
+    const level = typeof target === 'boolean' ? Number(target) : target;
+    ensure(level === null || (Number.isSafeInteger(level) && level >= 0), 'Unsupported recursion delay.');
+    if (level === null) return values;
+    if (typeof current === 'boolean') {
+        ensure(level <= 1, 'The destination cannot represent this recursion level.');
+        return { ...values, [field]: Boolean(level) };
+    }
+    // A previous numeric write of "false" can have persisted as null. The scanner
+    // skips falsy delays. Sending "0" to a null field would leave a truthy string.
+    if (current === null) {
+        ensure(level === 0, 'The destination cannot represent this recursion level.');
+        return { ...values, [field]: null };
+    }
+    return { ...values, [field]: level };
+}
+
 // The same ordered writer handles the initial save and a separately confirmed continuation.
 async function finishSummary(batch, expected, name, content, values, io) {
     const [item, ...sources] = batch.items;
     const uid = item.uid, entry = expected.entries[uid];
     if (item.status !== 'verified' && !(item.activated && entry.disable === false)) {
+        values = destinationValues(entry, values);
         for (const [field, value] of Object.entries(values))
             ensure(value !== null || canonical(entry[field]) === canonical(value),
                 'Unsupported null activation value. Inspect the created UID before retrying.');
@@ -367,12 +390,20 @@ export async function summaryContinuation(batch, data, draft) {
     const values = validateActivation(template.entry);
     ensure(template.uid === batch.templateUid && await hash(values) === batch.templateHash);
     if (allocate) return { name: group.name, content, values, remaining, uid, allocate };
-    ensure(await matchesPartial(item, entry, group.name, content, !batch.baseline));
+    const destination = destinationValues(entry, values);
+    if (!await matchesPartial(item, entry, group.name, content, !batch.baseline)) {
+        // Only accept the known conversion failure on an inactive entry. Reconstruct
+        // both sides of that single write and require both full-entry hashes.
+        ensure(item.status === 'writing' && item.field === 'delayUntilRecursion' && !item.activated
+            && entry.disable === true && entry.delayUntilRecursion === null && values.delayUntilRecursion === false
+            && await hash({ ...entry, delayUntilRecursion: 0 }) === item.beforeWrite
+            && await hash({ ...entry, delayUntilRecursion: false }) === item.afterWrite);
+    }
     if (await hash(entry) === item.fingerprint)
         ensure(!entry.content && !entry.comment && (!entry.key || !entry.key.length));
     if (!batch.baseline && entry.key?.length) ensure(canonical(entry.key) === canonical(values.key));
     if (item.activated) ensure(await hash({ ...entry, disable: false, content, comment: summaryComment(group.name),
-        ...values }) === item.activated);
+        ...destination }) === item.activated);
     return { name: group.name, content, values, remaining, uid, active: Boolean(item.activated && !entry.disable) };
 }
 

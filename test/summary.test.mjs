@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, canonical, summaryComment } from '../analysis.js';
+import { analyze, canonical, hash, summaryComment } from '../analysis.js';
 import { evidence } from '../decision.js';
 import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
@@ -712,6 +712,42 @@ test('resume can allocate once only if creation was never dispatched', async () 
         else await attempt;
         assert.equal(io.calls.filter(call => call[0] === 'create').length, dispatched ? 0 : 1);
     }
+});
+
+test('boolean recursion settings use numeric destination levels without NaN', async () => {
+    for (const enabled of [false, true]) {
+        const data = fixture();
+        for (const uid of [1, 2]) data.entries[uid].delayUntilRecursion = enabled;
+        const prepared = await preparation(data), io = fakeIO(data), create = io.create;
+        io.create = async (...args) => {
+            const result = await create(...args);
+            result.data.entries[result.uid].delayUntilRecursion = io.stored.entries[result.uid].delayUntilRecursion = 0;
+            return result;
+        };
+        const { uid } = await applySummary({ ...prepared, name: 'Lena', data, io });
+        assert.equal(io.stored.entries[uid].delayUntilRecursion, Number(enabled));
+        assert.equal(io.stored.entries[1].delayUntilRecursion, enabled);
+    }
+});
+
+test('recover a persisted null only for an exact interrupted zero to false conversion', async () => {
+    const data = fixture();
+    for (const uid of [1, 2]) data.entries[uid].delayUntilRecursion = false;
+    const prepared = await preparation(data), io = fakeIO(data);
+    io.failWhen = (_, field) => field === 'delayUntilRecursion';
+    await assert.rejects(applySummary({ ...prepared, name: 'Lena', data, io }), /Injected/);
+    const { batch } = prepared, item = batch.items[0], entry = io.stored.entries[item.uid];
+    entry.delayUntilRecursion = null;
+    item.beforeWrite = await hash({ ...entry, delayUntilRecursion: 0 });
+    item.afterWrite = await hash({ ...entry, delayUntilRecursion: false });
+    const changed = structuredClone(io.stored);
+    changed.entries[item.uid].comment += 'edited';
+    await assert.rejects(summaryContinuation(batch, changed));
+    await resumeSummary({ batch, data: io.stored, io });
+    assert.equal(batch.status, 'complete');
+    assert.equal(entry.disable, false);
+    assert.equal(entry.delayUntilRecursion, null);
+    assert.equal(io.calls.filter(call => call[0] === 'create').length, 1);
 });
 
 test('resume every field boundary before dispatch or after an unacknowledged save without duplicating writes', async () => {
