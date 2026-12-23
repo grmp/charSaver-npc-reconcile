@@ -49,6 +49,29 @@ export function renderSummaryRecovery(main, batch, report, choose, data) {
             const { modified, inactive, missing, ambiguous } = report;
             el(card, 'p', (count - changed.length + modified.length) + ' of ' + count
                 + ' originals are active. ' + (count - changed.length) + ' match the approved active entries.');
+            if (report.comparison) {
+                const { unchanged, identity, summaries, draftMatches, clean, activeUpdates } = report.comparison;
+                el(card, 'p', unchanged + ' of ' + inactive.length + ' inactive originals match except for deactivation.');
+                el(card, 'p', draftMatches ? 'Saved draft matches approved text.' : 'Approved draft not verified.');
+                if (!identity) el(card, 'p', 'Original NPC identity could not be verified.');
+                else {
+                    el(card, 'p', 'Active updates for this NPC: ' + activeUpdates);
+                    if (!summaries.length) el(card, 'p', 'No active summary found for this NPC.');
+                    for (const summary of summaries)
+                        el(card, 'p', 'Active summary UID ' + summary.uid
+                            + (summary.exact ? ' matches approved text.' : ' differs from approved text.'));
+                }
+                if (!clean) el(card, 'p', 'The current scan also reports a summary conflict or incomplete evidence.');
+                const details = el(card, 'details');
+                el(details, 'summary', 'Compare current text before manual resolution');
+                const ids = new Set([...summaries.map(s => s.uid), ...batch.items.map(i => i.uid)]);
+                for (const id of ids) {
+                    const source = data.entries[id];
+                    if (!source) continue;
+                    el(details, 'h4', 'UID ' + id + (source.disable ? ' · inactive' : ' · active'));
+                    el(details, 'pre', source.content);
+                }
+            }
             for (const [label, ids] of [['Active but changed', modified], ['Inactive', inactive],
                 ['Missing', missing], ['Cannot verify', ambiguous]])
                 if (ids.length) el(card, 'p', label + ' · ' + ids.join(', '));
@@ -450,9 +473,9 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     const summary = el(footer, 'div', '', 'nr-selection');
     summary.setAttribute('aria-live','polite');
     const actions = el(footer, 'div', '', 'nr-actions');
-    button(actions, 'History', () => choose('history'));
+    button(actions, 'History', () => choose('history'), writeBlocked ? 'nr-primary' : '');
     let assess;
-    if (canAssess) {
+    if (canAssess && !writeBlocked) {
         if (!configured) button(actions, 'Set up assessment', () => choose('setup'), 'nr-primary');
         else assess = button(actions, pending.length ? 'Assess candidates' : 'Reassess candidates',
             () => choose('assess'), pending.length && !ready.length ? 'nr-primary' : '');

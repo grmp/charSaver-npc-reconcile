@@ -111,7 +111,14 @@ test('ignored-entry edits preserve reuse and model changes invalidate in-flight 
     find('Close / cancel').onclick();
     await run;
 
+    const historyKey = 'npc-reconcile-journal:' + storage.get('npc-reconcile-journal');
+    storage.set(historyKey, JSON.stringify([{ book: 'Example', kind: 'summary', status: 'interrupted', items: [] }]));
     data.entries[1].key = ['Changed update'];
+    c.chat.push({ is_system: false });
+    await eventSource.emit('CHAT_CHANGED');
+    await until(() => body.tree.some(element => element.textContent.startsWith('Assessment paused.')));
+    assert.equal(assessments, 1);
+    storage.delete(historyKey);
     await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
     c.chat.push({ is_system: false });
     await eventSource.emit('CHAT_CHANGED');

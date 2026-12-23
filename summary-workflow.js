@@ -529,9 +529,33 @@ export async function inspectSummaryBatch(batch, data) {
         else continue;
         changed.push(item.uid);
     }
+    // Inspect an in-memory projection only. Never pass it to the writer.
+    let comparison;
+    if (inactive.length && !missing.length && !ambiguous.length) {
+        const projected = {};
+        let unchanged = 0;
+        for (const item of originals) {
+            const source = data.entries[item.uid];
+            projected[item.uid] = { ...source, disable: false };
+            if (source.disable && await hash(source) === item.disabled
+                && await hash(projected[item.uid]) === item.fingerprint) unchanged++;
+        }
+        const previous = analyze({ entries: projected }, 0);
+        const current = analyze(data, 0);
+        const identity = !previous.invalid.length && previous.groups.length === 1
+            && previous.groups[0].rows.length + previous.groups[0].summaries.length === originals.length;
+        const group = identity && current.groups.find(g => g.name === previous.groups[0].name);
+        const summaries = [];
+        for (const row of group?.summaries || []) {
+            summaries.push({ uid: row.entry.uid, exact: await hash(row.entry.content) === batch.contentHash });
+        }
+        comparison = { unchanged, identity, summaries, activeUpdates: group?.rows.length || 0,
+            draftMatches: Boolean(entry?.content && await hash(entry.content) === batch.contentHash),
+            clean: !summaryScanProblem(current) };
+    }
     const stoppedEarly = batch.status === 'interrupted' && ['creating', 'writing', 'created'].includes(created.status)
         && originals.every(item => item.status === 'pending');
-    return { uid, state, changed, modified, inactive, missing, ambiguous, count: originals.length, stoppedEarly,
+    return { uid, state, changed, modified, inactive, missing, ambiguous, comparison, count: originals.length, stoppedEarly,
         canReview: stoppedEarly && !batch.undoStarted && state === 'inactive'
             && modified.length > 0 && modified.length === changed.length,
         canKeep: stoppedEarly && !changed.length && state === 'inactive' };

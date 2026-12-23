@@ -279,6 +279,11 @@ function start() {
         return task;
     }
 
+    function recoveryPending(book) {
+        const host = context();
+        return Boolean(host.accountStorage.getItem('npc-reconcile-journal'))
+            && unresolvedSummaryBatches(journal(host).history, book).length > 0;
+    }
     async function background() {
         if (!settings.auto) return;
         if (gate.busy || !idle()) return defer();
@@ -303,6 +308,11 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
+                if (recoveryPending(scope.book)) {
+                    cached = null;
+                    status.textContent = 'Assessment paused. Open Reconciliation history to review the previous summary save.';
+                    return;
+                }
                 const fingerprint = await hash(task.data);
                 const scan = analyze(task.data, settings.recent);
                 // Reuse earlier assessment results for NPCs whose entries and candidate set did not change.
@@ -403,7 +413,7 @@ function start() {
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
                     const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
                     const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
-                        + '. Open History to check whether the save can resume.' : '';
+                        + '. Review the previous save in History before assessment.' : '';
                     const writable = capable && !unresolved.length;
                     const summaryWritable = Boolean(writable && context().SlashCommandParser?.commands?.createentry?.callback);
                     let current = { task, scan, log, writable, summaryWritable, historyWritable: capable,
@@ -1008,6 +1018,7 @@ function start() {
                     requestAnimationFrame(() => { summaryManager.scrollIntoView({ block: 'nearest' }); profileSelector.focus(); });
                     return;
                 }
+                if ((choice === 'assess' || choice === 'apply') && recoveryPending(scope.book)) return;
                 if (choice === 'assess') {
                     const missing = pending();
                     const reassess = !missing.some(([,rows])=>rows.length);

@@ -255,6 +255,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     data.entries[1].disable = true;
     find(keep).onclick();
     await until(() => find('Acknowledge manual resolution'));
+    assert.ok(find('1 of 1 inactive originals match except for deactivation.'));
+    assert.ok(find('No active summary found for this NPC.'));
     assert.equal(find(keep), undefined);
     assert.equal(JSON.parse(storage.get(appliedJournalKey)).at(-1).status, 'interrupted');
     data.entries[1].disable = false;
@@ -269,7 +271,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     delete interrupted.at(-1).undoStarted;
     storage.set(appliedJournalKey, JSON.stringify(interrupted));
     for (const id of [1, 2]) data.entries[id].displayIndex = id;
-    const stale = find('Reconciliation history').onclick();
+    const stale = find('Scan now').onclick();
+    await until(() => find('History'));
+    assert.equal(find('Assess candidates'), undefined);
+    assert.equal(find('Reassess candidates'), undefined);
+    find('History').onclick();
     const discard = 'Keep reviewed entries and discard draft';
     await until(() => find(discard));
     assert.ok(find('2 of 2 originals are active. 0 match the approved active entries.'));

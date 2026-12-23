@@ -1210,3 +1210,25 @@ test('open story review cannot override an unresolved tie, missing coverage or i
         assert.equal(calls, 1);
     }
 });
+
+test('history distinguishes exact active copies from divergent summaries and edited inactive originals', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    const { batch, state, content, template } = prepared;
+    await applySummary({ batch, name: 'Lena', state, content, template, data, io });
+    const saved = io.stored, created = saved.entries[batch.summaryUid];
+    saved.entries[999] = { ...created, uid: 999 };
+    created.disable = true;
+    batch.status = 'interrupted';
+    for (const item of batch.items) item.status = item.operation === 'create' ? 'writing' : 'pending';
+    const before = structuredClone(saved);
+    const report = await inspectSummaryBatch(batch, saved);
+    assert.deepEqual(report.comparison.summaries, [{ uid: 999, exact: true }]);
+    assert.equal(report.comparison.unchanged, 2);
+    assert.ok(report.comparison.draftMatches && !report.canKeep && !report.canReview);
+    assert.deepEqual(saved, before);
+    saved.entries[999].content += '\n';
+    saved.entries[1].comment += ' edited';
+    const changed = await inspectSummaryBatch(batch, saved);
+    assert.equal(changed.comparison.unchanged, 1);
+    assert.deepEqual(changed.comparison.summaries, [{ uid: 999, exact: false }]);
+});
