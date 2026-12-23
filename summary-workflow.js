@@ -518,15 +518,22 @@ export async function inspectSummaryBatch(batch, data) {
     const entry = data.entries[uid];
     const state = entry?.uid !== uid ? 'missing' : entry.disable === true ? 'inactive'
         : entry.disable === false ? 'active' : 'unknown';
-    const changed = [];
+    const changed = [], modified = [], inactive = [], missing = [], ambiguous = [];
     for (const item of originals) {
         const source = data.entries[item.uid];
-        if (!Number.isSafeInteger(item.uid) || source?.uid !== item.uid || source.disable !== false
-            || await hash(source) !== item.fingerprint) changed.push(item.uid);
+        if (!Number.isSafeInteger(item.uid) || !source) missing.push(item.uid);
+        else if (source.uid !== item.uid || typeof source.disable !== 'boolean'
+            || item.before !== false || !/^[a-f0-9]{64}$/.test(item.fingerprint)) ambiguous.push(item.uid);
+        else if (source.disable) inactive.push(item.uid);
+        else if (await hash(source) !== item.fingerprint) modified.push(item.uid);
+        else continue;
+        changed.push(item.uid);
     }
     const stoppedEarly = batch.status === 'interrupted' && ['creating', 'writing', 'created'].includes(created.status)
         && originals.every(item => item.status === 'pending');
-    return { uid, state, changed, count: originals.length, stoppedEarly,
+    return { uid, state, changed, modified, inactive, missing, ambiguous, count: originals.length, stoppedEarly,
+        canReview: stoppedEarly && !batch.undoStarted && state === 'inactive'
+            && modified.length > 0 && modified.length === changed.length,
         canKeep: stoppedEarly && !changed.length && state === 'inactive' };
 }
 

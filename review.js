@@ -18,7 +18,7 @@ export function button(parent, label, action, cls = '') {
     return b;
 }
 
-export function renderSummaryRecovery(main, batch, report, choose) {
+export function renderSummaryRecovery(main, batch, report, choose, data) {
     const card = el(main, 'section', '', 'nr-recovery');
     el(card, 'h3', report?.plan || report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
     const writing = batch.items.find(item => item.field);
@@ -44,13 +44,30 @@ export function renderSummaryRecovery(main, batch, report, choose) {
         if (report.problem) el(card, 'p', report.problem);
         const { uid, state, count, changed } = report;
         el(card, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
-        el(card, 'p', changed.length ? (count - changed.length) + ' of ' + count
-            + ' originals are active and unchanged. Check these originals in World Info (changed, inactive or missing) · '
-            + changed.join(', ') : 'All ' + count + ' originals are active and unchanged.');
+        if (!changed.length) el(card, 'p', 'All ' + count + ' originals are active and unchanged.');
+        else {
+            const { modified, inactive, missing, ambiguous } = report;
+            el(card, 'p', (count - changed.length + modified.length) + ' of ' + count
+                + ' originals are active. ' + (count - changed.length) + ' match the approved active entries.');
+            for (const [label, ids] of [['Active but changed', modified], ['Inactive', inactive],
+                ['Missing', missing], ['Cannot verify', ambiguous]])
+                if (ids.length) el(card, 'p', label + ' · ' + ids.join(', '));
+        }
     } else {
         el(card, 'p', 'The saved state could not be verified. Check again before proceeding.');
     }
-    if (report?.canKeep) {
+    if (report?.canReview && !report.plan) {
+        el(card, 'p', 'This earlier attempt stopped before deactivation. Closing the dialog leaves it pending. Review the current entries before discarding the outdated draft.');
+        const preview = el(card, 'details');
+        el(preview, 'summary', 'Review current entries');
+        for (const item of batch.items) {
+            const entry = data.entries[item.uid];
+            el(preview, 'h4', 'UID ' + item.uid + (entry.disable ? ' · inactive' : ' · active'));
+            el(preview, 'pre', JSON.stringify(entry, null, 2));
+        }
+        button(preview, 'Keep reviewed entries and discard draft',
+            () => choose({ type: 'resolveSummary', batch, reviewed: true }));
+    } else if (report?.canKeep) {
         el(alternatives, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
         button(alternatives, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }));
     } else {

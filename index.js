@@ -593,7 +593,7 @@ function start() {
                     label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
                     activity.hidden = true;
                     for (const batch of [...unresolved].reverse())
-                        renderSummaryRecovery(main, batch, reports.get(batch), choose);
+                        renderSummaryRecovery(main, batch, reports.get(batch), choose, data);
                     button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
                     return;
                 }
@@ -892,6 +892,8 @@ function start() {
                                     : 'The approved text is missing. Try the original browser tab before closing this attempt.';
                             }
                         }
+                        if (report?.canReview) report.canReview = historyWritable && batches.length === 1
+                            && !summaryScanProblem(scan) && log.history.filter(b => b.book === scope.book).at(-1) === batch;
                         reports.set(batch, report);
                     }
                 }
@@ -910,7 +912,12 @@ function start() {
                 }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
-                    if (choice.keep) {
+                    if (choice.reviewed) {
+                        ensure(reports.get(batch)?.canReview);
+                        if (!confirm('I reviewed the current entries and verified that the active originals cover the story. '
+                            + 'Discard the outdated draft and close this attempt? UID ' + batch.summaryUid
+                            + ' stays inactive. Only local history changes. A fresh assessment is required for a new summary.')) continue;
+                    } else if (choice.keep) {
                         if (!confirm('Keep all originals active and leave UID ' + batch.summaryUid
                             + ' inactive? This closes the attempt and discards the saved draft in this tab. No lorebook changes or model requests.')) continue;
                     } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? This ends recovery and discards the saved draft in this tab. Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
@@ -923,8 +930,12 @@ function start() {
                             && candidate.book === scope.book);
                         ensure(current?.status === batch.status && canonical(current.items) === canonical(batch.items),
                             'Summary batch changed. Review it again before resolution.');
-                        if (choice.keep) {
-                            if (!(await inspectSummaryBatch(current, data))?.canKeep || !await savedStateMatches())
+                        if (choice.keep || choice.reviewed) {
+                            const checked = await inspectSummaryBatch(current, data);
+                            const eligible = choice.reviewed ? checked?.canReview
+                                && canonical(latest.history) === canonical(log.history)
+                                && !summaryScanProblem(analyze(data, settings.recent)) : checked?.canKeep;
+                            if (!eligible || !await savedStateMatches())
                                 return 'refresh';
                             task.guard();
                         }
