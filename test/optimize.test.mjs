@@ -5,6 +5,7 @@ import { exactTokenizer } from '../host.js';
 import { optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
 import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
 import { renderOptimizations } from '../review.js';
+import { generationMessages, validationMessages } from '../summary.js';
 
 const block = (name, minute = 1) => '<npc_update name="' + name + '" timestamp="2025-01-01T10:0' + minute + '">\n'
     + '- Goals= Find shelter. Find shelter.\n- Relationships=\n  - Kai= trust=low\n</npc_update>';
@@ -35,6 +36,25 @@ async function assess(data, options = {}) {
         });
     return { result, calls };
 }
+
+test('optimization prompts prioritize aggressive deduplication and compression', () => {
+    const row = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    assert.ok(row);
+    const prompts = [generationMessages(row.state), validationMessages(row.state, { warnings: [] })]
+        .map(messages => messages[0].content);
+    assert.match(prompts[0], /union of their details/);
+    assert.match(prompts[0], /compress every line/);
+    assert.match(prompts[1], /Assess fidelity only/);
+    assert.match(prompts[1], /each proposed claim against the original/);
+    for (const prompt of prompts) {
+        assert.doesNotMatch(prompt, /tieGroups|approvedRawOverrides|state.winners/);
+        assert.match(prompt, /aggressively deduplicate repeated or paraphrased information across lines and sections/);
+        assert.match(prompt, /shortest clear formulation/);
+        assert.match(prompt, /Preserve every distinct fact, section and relationship property/);
+        assert.match(prompt, /Never drop distinct information/);
+        assert.doesNotMatch(prompt, /Keep concise formatted lines unchanged/);
+    }
+});
 
 test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
     const api = { ENCODE_TOKENIZERS: [3], tokenizers: { LLAMA: 3, NONE: 0 },
