@@ -291,10 +291,10 @@ function start() {
         return task;
     }
 
-    function recoveryPending(book) {
+    function recoveryPending(book, data) {
         const host = context();
         return Boolean(host.accountStorage.getItem('npc-reconcile-journal'))
-            && unresolvedSummaryBatches(journal(host).history, book).length > 0;
+            && unresolvedSummaryBatches(journal(host).history, book, data).length > 0;
     }
     async function background() {
         if (!settings.auto) return;
@@ -320,7 +320,7 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
-                if (recoveryPending(scope.book)) {
+                if (recoveryPending(scope.book, task.data)) {
                     cached = null;
                     status.textContent = 'Assessment paused. Open Reconciliation history to review the previous summary save.';
                     return;
@@ -423,7 +423,7 @@ function start() {
                     } catch { log = null; }
                     const capable = Boolean(coordinated && log && navigator.locks
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
-                    const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
+                    const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                     const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
                         + '. Review the previous save in History before assessment.' : '';
                     const writable = capable && !unresolved.length;
@@ -443,9 +443,9 @@ function start() {
                             }
                             if (['summary-resolved', 'summary-applied'].includes(reviewResult?.type)) outcome = null;
                             latestLog = journal(context());
-                            const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book);
-                            resolutionRequired ||= latestUnresolved.length > 0;
+                            resolutionRequired ||= unresolvedSummaryBatches(latestLog.history, scope.book).length > 0;
                             task.data = await fresh(context(), scope.book);
+                            const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book, task.data);
                             task.guard();
                             resolutionScan = analyze(task.data, settings.recent);
                             await carryDecisions(assessed?.book === scope.book ? assessed : null, resolutionScan);
@@ -609,7 +609,7 @@ function start() {
             if (historyMode) {
                 if (!log) el(main, 'p', 'History storage unavailable.');
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
-                const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
+                const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                 if (!batches.length) el(main, 'p', 'No operations recorded for this lorebook in this browser.');
                 if (unresolved.length) {
                     label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
@@ -619,21 +619,27 @@ function start() {
                     button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
                     return;
                 }
-                const last = batches.find(b => b.items.some(i => i.status === 'verified'));
+                const canUndo = b => b.kind === 'summary'
+                    ? b.status === 'complete' && b.items.length && b.items.every(i => i.status === 'verified')
+                    : b.items.some(i => i.status === 'verified');
+                const last = batches.find(b => b.items.some(i => i.status === 'verified' || i.status === 'changed externally'));
                 if (last) button(footer, 'Undo last reconciliation', () => choose(last)).disabled
-                    = !historyWritable || Boolean(blockedReason);
+                    = !historyWritable || Boolean(blockedReason) || !canUndo(last);
                 for (const batch of batches) {
                     el(main, 'h3', batch.time + ' · ' + batch.status);
                     el(main, 'small', batch.id);
                     for (const item of batch.items) el(main, 'div', 'UID ' + item.uid + ' · '
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
+                    if (batch.kind === 'summary' && batch.status === 'complete'
+                        && batch.items.some(i => i.status === 'changed externally'))
+                        el(main, 'p', 'Edited after completion. Your changes are preserved. Undo is unavailable.');
                     if (batch.status === 'interrupted')
                         el(main, 'p', 'Interrupted batch. Inspect every UID in World Info before retrying; verified entries can be restored below.');
                     if (batch.status !== 'resolved' && (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status))))
                         el(main, 'p', 'Unresolved or unconfirmed change. Inspect these UIDs in World Info. Automatic restoration is blocked.');
                     button(main, batch.kind === 'summary' ? 'Undo summary compaction' : 'Restore verified entries',
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
-                            || !batch.items.some(i => i.status === 'verified');
+                            || !canUndo(batch);
                 }
                 if (log && batches.length) button(footer, 'Export history', () => {
                     const url = URL.createObjectURL(new Blob([exportHistory(log, scope.book)], { type: 'application/json' }));
@@ -707,7 +713,7 @@ function start() {
         }
         const winnerNotice = state => state.winners?.length ? '\nWinning updates for this summary only\n' + winnerText(state) : '';
         async function compact(group, activationOverride = null, rawOverrides = [], winners = []) {
-            ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
+            ensure(!unresolvedSummaryBatches(log?.history || [], scope.book, task.data).length,
                 'Resolve the unresolved summary batch in History before generating another summary.');
             group = summaryGroup(analyze(task.data, settings.recent), group.name);
             const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides, winners);
@@ -808,7 +814,7 @@ function start() {
             const saved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                 ensure(lock, 'Another tab is reconciling this book.');
                 const latest = journal(context());
-                const unresolved = unresolvedSummaryBatches(latest.history, scope.book);
+                const unresolved = unresolvedSummaryBatches(latest.history, scope.book, task.data);
                 ensure(unresolved.length === 1 && canonical(unresolved[0]) === canonical(batch)
                     && latest.history.filter(b => b.book === scope.book).at(-1)?.id === batch.id);
                 await task.check();
@@ -837,7 +843,7 @@ function start() {
         }
         async function applyProposal() {
             ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
-            ensure(!unresolvedSummaryBatches(log.history, scope.book).length,
+            ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length,
                 'Resolve the unresolved summary batch in History before writing.');
             const { group, state, result, template, rawOverrides = [] } = proposal;
             const sourceUids = [...group.summaries, ...group.rows].map(row => row.entry.uid);
@@ -899,7 +905,7 @@ function start() {
         while (!signal.aborted) {
             task.guard();
             if (historyMode && !reports.size) {
-                const batches = unresolvedSummaryBatches(log?.history || [], scope.book);
+                const batches = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                 if (batches.length && await savedStateMatches()) {
                     for (const batch of batches) {
                         const report = batch.awaitingCreate ? { unallocated: true } : await inspectSummaryBatch(batch, data);
@@ -997,7 +1003,7 @@ function start() {
                         'Changed winners require a revised draft.');
                     pendingDraft.maxTokens = maxTokens;
                     if (!confirm(question + winnerNotice(rebuilt.state) + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
-                    ensure(!unresolvedSummaryBatches(log.history, scope.book).length, 'Resolve the unresolved summary batch first.');
+                    ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length, 'Resolve the unresolved summary batch first.');
                     await task.check();
                     await runDraft({ ...pendingDraft, state: rebuilt.state, maxTokens });
                     continue;
@@ -1068,7 +1074,7 @@ function start() {
                         + result.changedFields + ' fields verified.');
                     return;
                 }
-                if ((choice === 'assess' || choice === 'apply') && recoveryPending(scope.book)) return;
+                if ((choice === 'assess' || choice === 'apply') && recoveryPending(scope.book, task.data)) return;
                 if (choice === 'assess') {
                     const missing = pending();
                     const reassess = !missing.some(([,rows])=>rows.length);
@@ -1076,7 +1082,7 @@ function start() {
                     if (await assessGroups(groups, reassess)) selected.clear();
                     continue;
                 }
-                ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
+                ensure(!unresolvedSummaryBatches(log?.history || [], scope.book, task.data).length,
                     'Resolve the unresolved summary batch in History before writing.');
                 const undo = choice !== 'apply';
                 const rows = [...selected];

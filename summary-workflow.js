@@ -506,11 +506,50 @@ export function summaryScanProblem(scan, onlyName = null) {
     return '';
 }
 
-export function unresolvedSummaryBatches(history, book) {
-    return history.filter(batch => {
+// An edit after a completed save revokes undo ownership. It is not an
+// interrupted write. Check the current structure without renewing any hashes.
+function intactEditedBatch(batch, data, scan, later) {
+    const [created, ...sources] = batch.items;
+    if (batch.undoStarted || created?.operation !== 'create' || created.uid !== batch.summaryUid
+        || !sources.length || new Set(batch.items.map(i => i.uid)).size !== batch.items.length
+        || batch.items.some(i => !Number.isSafeInteger(i.uid) || data.entries[i.uid]?.uid !== i.uid)) return false;
+    const projected = {};
+    for (const item of sources) {
+        const entry = data.entries[item.uid];
+        if (item.operation !== 'disable' || item.before !== false || entry.disable !== true
+            || !['verified', 'changed externally'].includes(item.status)) return false;
+        projected[item.uid] = { ...entry, disable: false };
+    }
+    // Parse disabled originals in isolation. This projection never reaches the host.
+    const previous = analyze({ entries: projected }, 0);
+    const [group] = previous.groups;
+    if (previous.invalid.length || previous.groups.length !== 1
+        || group.rows.length + group.summaries.length !== sources.length) return false;
+    const entry = data.entries[created.uid];
+    if (entry.disable === true) {
+        // A subsequent compaction can legitimately retire an edited summary.
+        return entry.comment === summaryComment(group.name)
+            && later.some(next => next.book === batch.book && next.kind === 'summary'
+                && next.status === 'complete' && next.items.some(i => i.operation === 'disable'
+                    && i.uid === created.uid && i.before === false
+                    && ['verified', 'changed externally'].includes(i.status)));
+    }
+    if (entry.disable !== false || !['verified', 'changed externally', 'superseded'].includes(created.status)
+        || summaryScanProblem(scan, group.name)) return false;
+    const current = scan.groups.find(g => g.name === group.name);
+    return current?.summaries.length === 1 && current.summaries[0].entry.uid === created.uid;
+}
+
+export function unresolvedSummaryBatches(history, book, data) {
+    let scan;
+    return history.filter((batch, index) => {
         if (batch.book !== book || batch.kind !== 'summary' || batch.status === 'resolved') return false;
-        if (batch.status === 'complete') return !batch.items.length
-            || batch.items.some(item => !['verified', 'superseded'].includes(item.status));
+        if (batch.status === 'complete') {
+            if (data?.entries && batch.items.some(i => i.status === 'changed externally')
+                && batch.items.every(i => ['verified', 'superseded', 'changed externally'].includes(i.status)))
+                return !intactEditedBatch(batch, data, scan ??= analyze(data, 0), history.slice(index + 1));
+            return !batch.items.length || batch.items.some(item => !['verified', 'superseded'].includes(item.status));
+        }
         if (batch.status === 'restored') return !batch.items.length
             || batch.items.some(item => item.status !== 'restored');
         return true;

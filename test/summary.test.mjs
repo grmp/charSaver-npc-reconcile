@@ -729,6 +729,13 @@ test('a later compaction replaces the previous summary and restores only the lat
     assert.equal(first.batch.items[0].status, 'superseded');
     assert.equal(unresolvedSummaryBatches(log.history, 'Book').length, 0);
     assert.equal((await restorableSummary(first.batch, io.stored, [first.batch, second.batch])).length, 0);
+    const migrated = structuredClone(io.stored);
+    const editedLog = { history: structuredClone(log.history), persist() {} };
+    for (const row of Object.values(migrated.entries)) row.depth = 7;
+    await invalidateEdited(editedLog, 'Book', migrated);
+    assert.deepEqual(unresolvedSummaryBatches(editedLog.history, 'Book', migrated), []);
+    migrated.entries[secondUid].disable = true;
+    assert.equal(unresolvedSummaryBatches(editedLog.history, 'Book', migrated).length, 1);
     const items = await restorableSummary(second.batch, io.stored, [first.batch, second.batch]);
     assert.equal(items.length, second.batch.items.length);
     await undoSummary({ batch: second.batch, items, data: io.stored, io });
@@ -1268,4 +1275,42 @@ test('history distinguishes exact active copies from divergent summaries and edi
     const changed = await inspectSummaryBatch(batch, saved);
     assert.equal(changed.comparison.unchanged, 1);
     assert.deepEqual(changed.comparison.summaries, [{ uid: 999, exact: false }]);
+});
+
+test('post-save edits revoke undo without reopening a structurally intact completed summary', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    const { batch, state, content, template } = prepared;
+    await applySummary({ batch, name: 'Lena', state, content, template, data, io });
+    const saved = io.stored, summary = saved.entries[batch.summaryUid];
+    const log = { history: [batch], persist() {} };
+    const pending = () => unresolvedSummaryBatches(structuredClone(log.history), 'Book', saved).length;
+    summary.order = 321;
+    await invalidateEdited(log, 'Book', saved);
+    assert.deepEqual(batch.items.map(i => i.status), ['changed externally', 'verified', 'verified']);
+    assert.equal(pending(), 0);
+    assert.equal(unresolvedSummaryBatches(log.history, 'Book').length, 1);
+    summary.content = block(stamp(2), relationships('manually revised'));
+    saved.entries[1].depth = 8;
+    await invalidateEdited(log, 'Book', saved);
+    assert.equal(pending(), 0);
+    assert.deepEqual(await restorableSummary(batch, saved, log.history), []);
+    for (const status of ['interrupted', 'creating', 'activated', 'restoring']) {
+        batch.status = status;
+        assert.equal(pending(), 1);
+    }
+    batch.status = 'complete';
+    for (const change of [{ disable: true }, { uid: 42 }, { content: 'invalid' },
+        { comment: 'unrelated' }, { comment: summaryComment('Other'), content: block(stamp(2), relationships(), 'Other') }]) {
+        saved.entries[batch.summaryUid] = { ...summary, ...change };
+        assert.equal(pending(), 1);
+    }
+    saved.entries[batch.summaryUid] = summary;
+    saved.entries[1].disable = false;
+    assert.equal(pending(), 1);
+    saved.entries[1].disable = true;
+    saved.entries[99] = { ...summary, uid: 99 };
+    assert.equal(pending(), 1);
+    delete saved.entries[99];
+    delete saved.entries[2];
+    assert.equal(pending(), 1);
 });
