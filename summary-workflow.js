@@ -2,6 +2,9 @@ import { analyze, canonical, hash, summaryComment } from './analysis.js';
 import { conflictOptions, summaryEvidence, summaryBlockerReason, summaryRawEvidenceProblem, validateSummaryContent } from './summary.js';
 import { ensure } from './workflow.js';
 import { normalizePlacement } from './placement.js';
+import { encodeLiteral } from './literal.js';
+
+export { encodeLiteral };
 
 export const activationFields = Object.freeze([
     'key', 'keysecondary', 'constant', 'vectorized', 'selective', 'selectiveLogic', 'addMemo',
@@ -80,8 +83,6 @@ export function activationTemplate(group, state, override = null, placement = nu
     return withPlacement({ uid: selected.uid, entry: defaultActivationEntry(selected.row.entry),
         override: { kind: 'activation-template', uid: selected.uid, confirmed: true, sourceFingerprint } });
 }
-
-export const encodeLiteral = value => String(value).replace(/\\(?=[{}|])/g, '\\\\');
 
 export function encodeValue(value) {
     if (Array.isArray(value)) {

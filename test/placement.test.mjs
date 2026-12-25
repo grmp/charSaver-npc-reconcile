@@ -17,6 +17,7 @@ function fixture() {
 }
 function fakeIO(data) {
     const stored = structuredClone(data), calls = [];
+    const defaults = { order: 100, depth: 4, position: 0, role: 0, outletName: '' };
     return { stored, calls,
         async check(expected) {
             assert.equal(canonical(stored), canonical(expected));
@@ -27,7 +28,11 @@ function fakeIO(data) {
             assert.equal(canonical(stored), canonical({ ...expected, entries: { ...expected.entries,
                 [uid]: { ...expected.entries[uid], [field]: stored.entries[uid][field] } } }));
             calls.push(['set', uid, field, value]);
-            stored.entries[uid][field] = field === 'outletName' ? String(value) : Number(value);
+            const target = stored.entries[uid];
+            if (!Object.hasOwn(target, field)) target[field] = defaults[field];
+            const decoded = String(value).replace(/\\([{}|])/g, '$1');
+            if (typeof target[field] === 'number') target[field] = Number(decoded);
+            else target[field] = decoded;
         },
         async verify(expected) {
             assert.equal(canonical(stored), canonical(expected));
@@ -105,6 +110,18 @@ test('Outlet migration writes its name and leaves irrelevant role settings uncha
     assert.equal(io.stored.entries[1].role, 1);
 });
 
+test('Outlet migration preserves literal backslashes through host decoding', async () => {
+    const outletName = String.raw`npc\{one}\|{two}`;
+    const data = { entries: { 1: update(1, 'Update for Lena') } };
+    const io = fakeIO(data);
+    const result = await migrateUpdateEntries({ data,
+        placement: { order: 42, depth: 7, position: 7, outletName }, io });
+    assert.deepEqual(result, { entryCount: 1, changedEntries: 1, changedFields: 4 });
+    assert.equal(io.stored.entries[1].outletName, outletName);
+    assert.equal(io.calls.find(call => call[0] === 'set' && call[2] === 'outletName')[3],
+        String.raw`npc\\{one}\\|{two}`);
+});
+
 test('non-depth and non-Outlet migration does not require irrelevant fields', () => {
     const data = fixture();
     delete data.entries[1].role;
@@ -145,6 +162,7 @@ test('null System roles stay untouched while missing roles are initialized', asy
 test('migration fails before writes for invalid field types or ambiguous UIDs', async () => {
     for (const mutate of [
         data => { data.entries[2].order = '100'; },
+        data => { data.entries[2].order = undefined; },
         data => { data.entries[2].role = '0'; },
         data => { data.entries[2].role = null; },
         data => { data.entries[2].uid = 99; },

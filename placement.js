@@ -1,3 +1,5 @@
+import { encodeLiteral } from './literal.js';
+
 export const positionNames = Object.freeze({
     0: 'Before Character Definitions',
     1: 'After Character Definitions',
@@ -79,13 +81,13 @@ export function migrationPlan(data, placement) {
             throw Error('Update entry UID ' + id + ' is ambiguous. Inspect it before migration.');
         uids.add(entry.uid);
         for (const field of fields) {
+            const missing = !Object.hasOwn(entry, field);
             let current = entry[field];
             if (field === 'role' && current === null) {
                 if (normalized.role === 0) continue;
                 throw Error('Update entry UID ' + entry.uid
                     + ' has a null role; only the System default can be migrated without manual normalization.');
             }
-            const missing = current === undefined;
             if (missing) current = placementDefaults[field];
             if (field === 'outletName' ? current != null && typeof current !== 'string'
                 : typeof current !== 'number' || !Number.isFinite(current)) {
@@ -109,7 +111,7 @@ export async function migrateUpdateEntries({ data, placement, io, onProgress }) 
         const entry = expected.entries[change.uid];
         if (!updateEntryName(entry)) throw Error('Update entry UID ' + change.uid + ' changed before migration.');
         entry[change.field] = change.value;
-        await io.set(change.uid, change.field, String(change.value), expected);
+        await io.set(change.uid, change.field, encodeLiteral(String(change.value)), expected);
         await io.verify(expected);
         io.guard();
         completed++;
