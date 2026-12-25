@@ -6,7 +6,7 @@ import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
 import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
-import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
     inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
@@ -600,7 +600,7 @@ const parseArray = value => {
     } catch {}
     return value.split(',').map(item => item.trim()).filter(Boolean);
 };
-function fakeIO(data) {
+function fakeIO(data, createdDefaults = {}) {
     const stored = structuredClone(data), calls = [];
     const io = {
         stored, calls, failWhen: null,
@@ -611,7 +611,7 @@ function fakeIO(data) {
         beforeDispatch() {}, guard() {}, persist() {},
         async create(before, allocated) {
             const uid = Math.max(0, ...Object.keys(stored.entries).map(Number)) + 1;
-            stored.entries[uid] = { uid, content: '', disable: false, key: [], comment: '' };
+            stored.entries[uid] = { uid, content: '', disable: false, key: [], comment: '', ...createdDefaults };
             calls.push(['create', uid]);
             await allocated?.(uid);
             return { uid, data: structuredClone(stored) };
@@ -637,6 +637,64 @@ async function preparation(data) {
     const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, content, template);
     return { state: built.state, template, content, batch };
 }
+
+test('configured complete placement overrides new summaries and is journaled', async () => {
+    const data = fixture();
+    data.entries[1].order = 10;
+    data.entries[1].depth = 2;
+    data.entries[1].position = 0;
+    data.entries[1].role = 0;
+    data.entries[2].order = 20;
+    data.entries[2].depth = 3;
+    data.entries[2].position = 1;
+    data.entries[2].role = 1;
+    const g = group(data), built = summaryEvidence(g), placement = { order: 42, depth: 7, position: 4, role: 2 };
+    const template = activationTemplate(g, built.state, null, placement);
+    assert.equal(template.entry.order, 42);
+    assert.equal(template.entry.depth, 7);
+    assert.equal(template.entry.position, 4);
+    assert.equal(template.entry.role, 2);
+    assert.deepEqual(template.placement, placement);
+    assert.deepEqual(activationConflictFields(g, placement), []);
+    assert.equal(data.entries[1].order, 10);
+    assert.equal(data.entries[2].order, 20);
+    const content = block(built.state.output.timestamp, relationships('high') + '\n- Beliefs= Preserved qualification');
+    const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, content, template);
+    assert.deepEqual(batch.placement, placement);
+    const io = fakeIO(data, { order: 100, depth: 4, position: 0, role: 0, outletName: '' });
+    const { uid } = await applySummary({ batch, name: 'Lena', state: built.state,
+        content, template, data, io });
+    assert.equal(io.stored.entries[uid].order, 42);
+    assert.equal(io.stored.entries[uid].depth, 7);
+    assert.equal(io.stored.entries[uid].position, 4);
+    assert.equal(io.stored.entries[uid].role, 2);
+    assert.equal(io.stored.entries[1].order, 10);
+    assert.equal(io.stored.entries[1].depth, 2);
+    assert.equal(io.stored.entries[2].order, 20);
+    assert.equal(io.stored.entries[2].depth, 3);
+    assert.equal(io.stored.entries[1].position, 0);
+    assert.equal(io.stored.entries[2].position, 1);
+    assert.equal(io.stored.entries[1].role, 0);
+    assert.equal(io.stored.entries[2].role, 1);
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'order' && call[3] === '42'));
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'depth' && call[3] === '7'));
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'position' && call[3] === '4'));
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'role' && call[3] === '2'));
+    batch.status = 'interrupted';
+    const continuation = await summaryContinuation(batch, io.stored, content);
+    assert.equal(continuation.values.order, 42);
+    assert.equal(continuation.values.depth, 7);
+    assert.equal(continuation.values.position, 4);
+    assert.equal(continuation.values.role, 2);
+    const outletTemplate = activationTemplate(g, built.state, null,
+        { order: 42, depth: 7, position: 7, outletName: 'npc' });
+    assert.equal(outletTemplate.entry.position, 7);
+    assert.equal(outletTemplate.entry.outletName, 'npc');
+    assert.equal(Object.hasOwn(outletTemplate.placement, 'role'), false);
+    data.entries[2].probability = 80;
+    assert.deepEqual(activationConflictFields(g, placement), ['probability']);
+    assert.throws(() => activationTemplate(g, built.state, null, placement), /Conflicting activation settings/);
+});
 
 test('copy-on-write creates and activates a summary before disabling sources and uses ordered undo', async () => {
     const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
@@ -692,6 +750,13 @@ test('a later compaction replaces the previous summary and restores only the lat
     assert.equal(first.batch.items[0].status, 'superseded');
     assert.equal(unresolvedSummaryBatches(log.history, 'Book').length, 0);
     assert.equal((await restorableSummary(first.batch, io.stored, [first.batch, second.batch])).length, 0);
+    const migrated = structuredClone(io.stored);
+    const editedLog = { history: structuredClone(log.history), persist() {} };
+    for (const row of Object.values(migrated.entries)) row.depth = 7;
+    await invalidateEdited(editedLog, 'Book', migrated);
+    assert.deepEqual(unresolvedSummaryBatches(editedLog.history, 'Book', migrated), []);
+    migrated.entries[secondUid].disable = true;
+    assert.equal(unresolvedSummaryBatches(editedLog.history, 'Book', migrated).length, 1);
     const items = await restorableSummary(second.batch, io.stored, [first.batch, second.batch]);
     assert.equal(items.length, second.batch.items.length);
     await undoSummary({ batch: second.batch, items, data: io.stored, io });
@@ -1231,4 +1296,42 @@ test('history distinguishes exact active copies from divergent summaries and edi
     const changed = await inspectSummaryBatch(batch, saved);
     assert.equal(changed.comparison.unchanged, 1);
     assert.deepEqual(changed.comparison.summaries, [{ uid: 999, exact: false }]);
+});
+
+test('post-save edits revoke undo without reopening a structurally intact completed summary', async () => {
+    const data = fixture(), io = fakeIO(data), prepared = await preparation(data);
+    const { batch, state, content, template } = prepared;
+    await applySummary({ batch, name: 'Lena', state, content, template, data, io });
+    const saved = io.stored, summary = saved.entries[batch.summaryUid];
+    const log = { history: [batch], persist() {} };
+    const pending = () => unresolvedSummaryBatches(structuredClone(log.history), 'Book', saved).length;
+    summary.order = 321;
+    await invalidateEdited(log, 'Book', saved);
+    assert.deepEqual(batch.items.map(i => i.status), ['changed externally', 'verified', 'verified']);
+    assert.equal(pending(), 0);
+    assert.equal(unresolvedSummaryBatches(log.history, 'Book').length, 1);
+    summary.content = block(stamp(2), relationships('manually revised'));
+    saved.entries[1].depth = 8;
+    await invalidateEdited(log, 'Book', saved);
+    assert.equal(pending(), 0);
+    assert.deepEqual(await restorableSummary(batch, saved, log.history), []);
+    for (const status of ['interrupted', 'creating', 'activated', 'restoring']) {
+        batch.status = status;
+        assert.equal(pending(), 1);
+    }
+    batch.status = 'complete';
+    for (const change of [{ disable: true }, { uid: 42 }, { content: 'invalid' },
+        { comment: 'unrelated' }, { comment: summaryComment('Other'), content: block(stamp(2), relationships(), 'Other') }]) {
+        saved.entries[batch.summaryUid] = { ...summary, ...change };
+        assert.equal(pending(), 1);
+    }
+    saved.entries[batch.summaryUid] = summary;
+    saved.entries[1].disable = false;
+    assert.equal(pending(), 1);
+    saved.entries[1].disable = true;
+    saved.entries[99] = { ...summary, uid: 99 };
+    assert.equal(pending(), 1);
+    delete saved.entries[99];
+    delete saved.entries[2];
+    assert.equal(pending(), 1);
 });

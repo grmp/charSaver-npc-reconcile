@@ -11,7 +11,9 @@
 - `summary.js` classifies summary evidence, validates standard `npc_update` content and coverage, and runs generation plus independent validation.
 - `profile-connection.js` adapts the selected SillyTavern Connection Profile without reading credentials or switching the global profile.
 - `summary-workflow.js` owns activation templates, verified copy-on-write batches, failure-safe recovery and unresolved-batch write protection.
+- `placement.js` validates complete new-entry placement (order, depth, position, conditional role/outlet) and plans and applies confirmed, idempotent update-entry migration with per-field verification.
 - `test/summary.test.mjs` and `test/summary-ui.test.mjs` cover the summary core and full mocked UI lifecycle with synthetic data.
+- `test/placement.test.mjs` and the migration section of `test/ui.test.mjs` cover target recognition, fail-closed preflight, disabled entries, idempotence and the confirmed UI write path.
 - `test/evidence.test.mjs` covers lossless reconstruction, scoped dependencies, strict summary boundaries, cache invalidation and preflight-without-I/O cases with synthetic data.
 
 ## Reference checks

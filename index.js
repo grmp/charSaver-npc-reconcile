@@ -3,6 +3,7 @@ import { analyze, canonical, estimate, hash, invalidScopes } from './analysis.js
 import { connection, assess } from './decision.js';
 import { exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
+import { describePlacement, migrateUpdateEntries, migrationPlan, normalizePlacement, positionNames, roleNames } from './placement.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
@@ -19,6 +20,8 @@ const scopeLabel = s => (s.book || 'No lorebook selected') + ' · ' + s.scope
     + ' — Changes may affect every chat sharing this lorebook.';
 const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
     'Provider tokens (in/out) ' + d.usage.join('/') : 'Usage unavailable');
+const placementNumber = (value, fallback, maximum = Infinity) =>
+    Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : fallback;
 
 // Keep only approved output in the tab, separate from the durable operation journal.
 const pendingTexts = new Map();
@@ -42,8 +45,18 @@ function start() {
     const settings = c.extensionSettings.npcReconcile ??= {};
     const defaults = { auto: false, paid: false, interval: 10, recent: 2, verifyTimeout: 12,
         endpoint: 'http://127.0.0.1:8787/v1/systemone', model: 'jev-latest', timeout: 15,
-        summaryProfile: '', summaryTokens: 4096, summaryTimeout: 120, summaryInputLimit: 120000 };
+        summaryProfile: '', summaryTokens: 4096, summaryTimeout: 120, summaryInputLimit: 120000,
+        entryOrder: placementNumber(c.extensionSettings.characterSaver?.updateEntryOrder, 100),
+        entryDepth: placementNumber(c.extensionSettings.characterSaver?.updateEntryDepth, 4),
+        entryPosition: placementNumber(c.extensionSettings.characterSaver?.updateEntryPosition, 0, 7),
+        entryRole: placementNumber(c.extensionSettings.characterSaver?.updateEntryRole, 0, 2),
+        entryOutletName: String(c.extensionSettings.characterSaver?.updateEntryOutletName ?? '') };
     for (const [k,v] of Object.entries(defaults)) settings[k] ??= v;
+    settings.entryOrder = placementNumber(settings.entryOrder, 100);
+    settings.entryDepth = placementNumber(settings.entryDepth, 4);
+    settings.entryPosition = placementNumber(settings.entryPosition, 0, 7);
+    settings.entryRole = placementNumber(settings.entryRole, 0, 2);
+    settings.entryOutletName = String(settings.entryOutletName ?? '');
     let key = settings.savedKey || '', timer, active, cached, lastNotice = '', revision = 0;
     let assessed = parseAssessment(settings.assessedCache);
     let profileService, availableProfiles = [];
@@ -64,6 +77,8 @@ function start() {
     }
     const idle = () => !isGenerating() && !gate.imports && !gate.generating;
     const config = () => connection({ ...settings, key });
+    const placement = () => normalizePlacement({ order: settings.entryOrder, depth: settings.entryDepth,
+        position: settings.entryPosition, role: settings.entryRole, outletName: settings.entryOutletName });
     const panel = el(document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings'), 'div', '', 'inline-drawer');
     panel.id = 'npc-reconcile-panel';
     const heading = el(panel, 'div', '', 'inline-drawer-toggle inline-drawer-header');
@@ -134,10 +149,31 @@ function start() {
         };
         return input;
     }
+    function choiceField(parent, label, name, options) {
+        const wrap = el(parent, 'label', '', 'nr-field');
+        el(wrap, 'span', label);
+        const select = el(wrap, 'select', '', 'text_pole');
+        for (const [value, text] of Object.entries(options)) select.add(new Option(text, value));
+        select.value = String(settings[name]);
+        select.onchange = () => {
+            settings[name] = Number(select.value);
+            revision++; cached = null;
+            save(); defer();
+        };
+        return select;
+    }
     field(rules, 'auto', 'Automatic local scans (charSaver selection)', 'checkbox');
     field(rules, 'interval', 'Chat messages between scans', 'number');
     field(rules, 'recent', 'Protect newest blocks', 'number', 0);
     field(rules, 'paid', 'Allow automatic paid assessments', 'checkbox');
+    const placementManager = el(body, 'details');
+    el(placementManager, 'summary', 'New entry placement & update migration');
+    field(placementManager, 'entryOrder', 'Lorebook order', 'number', 0);
+    field(placementManager, 'entryDepth', 'In-chat depth', 'number', 0);
+    choiceField(placementManager, 'Prompt position', 'entryPosition', positionNames);
+    choiceField(placementManager, 'At Depth role', 'entryRole', roleNames);
+    field(placementManager, 'entryOutletName', 'Outlet name', 'text');
+    el(placementManager, 'p', 'New summaries use this complete placement. Role applies only to At Depth; Outlet name applies only to Outlet. To migrate existing update entries, open Scan now and choose Migrate all update entries. Migration requires confirmation and changes only applicable placement fields.', 'nr-help');
     field(manager, 'endpoint', 'Endpoint', 'url');
     field(manager, 'model', 'Model', 'text');
     field(manager, 'timeout', 'Timeout (seconds)', 'number', 1, 600);
@@ -279,10 +315,10 @@ function start() {
         return task;
     }
 
-    function recoveryPending(book) {
+    function recoveryPending(book, data) {
         const host = context();
         return Boolean(host.accountStorage.getItem('npc-reconcile-journal'))
-            && unresolvedSummaryBatches(journal(host).history, book).length > 0;
+            && unresolvedSummaryBatches(journal(host).history, book, data).length > 0;
     }
     async function background() {
         if (!settings.auto) return;
@@ -308,7 +344,7 @@ function start() {
                 const task = active = session(scope);
                 task.data = await fresh(context(), scope.book);
                 task.guard();
-                if (recoveryPending(scope.book)) {
+                if (recoveryPending(scope.book, task.data)) {
                     cached = null;
                     status.textContent = 'Assessment paused. Open Reconciliation history to review the previous summary save.';
                     return;
@@ -411,7 +447,7 @@ function start() {
                     } catch { log = null; }
                     const capable = Boolean(coordinated && log && navigator.locks
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
-                    const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
+                    const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                     const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
                         + '. Review the previous save in History before assessment.' : '';
                     const writable = capable && !unresolved.length;
@@ -431,9 +467,9 @@ function start() {
                             }
                             if (['summary-resolved', 'summary-applied'].includes(reviewResult?.type)) outcome = null;
                             latestLog = journal(context());
-                            const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book);
-                            resolutionRequired ||= latestUnresolved.length > 0;
+                            resolutionRequired ||= unresolvedSummaryBatches(latestLog.history, scope.book).length > 0;
                             task.data = await fresh(context(), scope.book);
+                            const latestUnresolved = unresolvedSummaryBatches(latestLog.history, scope.book, task.data);
                             task.guard();
                             resolutionScan = analyze(task.data, settings.recent);
                             await carryDecisions(assessed?.book === scope.book ? assessed : null, resolutionScan);
@@ -597,7 +633,7 @@ function start() {
             if (historyMode) {
                 if (!log) el(main, 'p', 'History storage unavailable.');
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
-                const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book);
+                const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                 if (!batches.length) el(main, 'p', 'No operations recorded for this lorebook in this browser.');
                 if (unresolved.length) {
                     label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
@@ -607,21 +643,27 @@ function start() {
                     button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
                     return;
                 }
-                const last = batches.find(b => b.items.some(i => i.status === 'verified'));
+                const canUndo = b => b.kind === 'summary'
+                    ? b.status === 'complete' && b.items.length && b.items.every(i => i.status === 'verified')
+                    : b.items.some(i => i.status === 'verified');
+                const last = batches.find(b => b.items.some(i => i.status === 'verified' || i.status === 'changed externally'));
                 if (last) button(footer, 'Undo last reconciliation', () => choose(last)).disabled
-                    = !historyWritable || Boolean(blockedReason);
+                    = !historyWritable || Boolean(blockedReason) || !canUndo(last);
                 for (const batch of batches) {
                     el(main, 'h3', batch.time + ' · ' + batch.status);
                     el(main, 'small', batch.id);
                     for (const item of batch.items) el(main, 'div', 'UID ' + item.uid + ' · '
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
+                    if (batch.kind === 'summary' && batch.status === 'complete'
+                        && batch.items.some(i => i.status === 'changed externally'))
+                        el(main, 'p', 'Edited after completion. Your changes are preserved. Undo is unavailable.');
                     if (batch.status === 'interrupted')
                         el(main, 'p', 'Interrupted batch. Inspect every UID in World Info before retrying; verified entries can be restored below.');
                     if (batch.status !== 'resolved' && (unresolved.includes(batch) || batch.items.some(i => ['creating', 'writing', 'restoring'].includes(i.status))))
                         el(main, 'p', 'Unresolved or unconfirmed change. Inspect these UIDs in World Info. Automatic restoration is blocked.');
                     button(main, batch.kind === 'summary' ? 'Undo summary compaction' : 'Restore verified entries',
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
-                            || !batch.items.some(i => i.status === 'verified');
+                            || !canUndo(batch);
                 }
                 if (log && batches.length) button(footer, 'Export history', () => {
                     const url = URL.createObjectURL(new Blob([exportHistory(log, scope.book)], { type: 'application/json' }));
@@ -639,7 +681,7 @@ function start() {
             else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
                 summaryMode, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
-                summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason });
+                summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason, placement: placement() });
             notice = '';
         });
         async function assessGroups(groups, force = false) {
@@ -695,15 +737,15 @@ function start() {
         }
         const winnerNotice = state => state.winners?.length ? '\nWinning updates for this summary only\n' + winnerText(state) : '';
         async function compact(group, activationOverride = null, rawOverrides = [], winners = []) {
-            ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
+            ensure(!unresolvedSummaryBatches(log?.history || [], scope.book, task.data).length,
                 'Resolve the unresolved summary batch in History before generating another summary.');
             group = summaryGroup(analyze(task.data, settings.recent), group.name);
             const built = summaryEvidence(group, settings.summaryInputLimit, rawOverrides, winners);
             ensure(!built.reason, built.reason || 'Summary evidence unavailable');
             ensure(summaryConfigured(), 'Set up a summary connection profile first.');
-            const template = activationTemplate(group, built.state, activationOverride);
+            const template = activationTemplate(group, built.state, activationOverride, placement());
             if (activationOverride) {
-                const fields = activationConflictFields(group);
+                const fields = activationConflictFields(group, placement());
                 if (!confirm('Overwrite the activation template for the new summary only with UID ' + template.uid
                     + '?\nConflicting fields: ' + (fields.join(', ') || 'none')
                     + '\nExisting source entries will not be rewritten. Other protections remain active.')) return;
@@ -796,7 +838,7 @@ function start() {
             const saved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                 ensure(lock, 'Another tab is reconciling this book.');
                 const latest = journal(context());
-                const unresolved = unresolvedSummaryBatches(latest.history, scope.book);
+                const unresolved = unresolvedSummaryBatches(latest.history, scope.book, task.data);
                 ensure(unresolved.length === 1 && canonical(unresolved[0]) === canonical(batch)
                     && latest.history.filter(b => b.book === scope.book).at(-1)?.id === batch.id);
                 await task.check();
@@ -825,11 +867,11 @@ function start() {
         }
         async function applyProposal() {
             ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
-            ensure(!unresolvedSummaryBatches(log.history, scope.book).length,
+            ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length,
                 'Resolve the unresolved summary batch in History before writing.');
             const { group, state, result, template, rawOverrides = [] } = proposal;
             const sourceUids = [...group.summaries, ...group.rows].map(row => row.entry.uid);
-            const conflictFields = template.override ? activationConflictFields(group) : [];
+            const conflictFields = template.override ? activationConflictFields(group, template.placement ?? null) : [];
             const overrideText = template.override
                 ? '\nActivation override for the new summary only: UID ' + template.uid
                     + '. Conflicting fields: ' + (conflictFields.join(', ') || 'none')
@@ -838,12 +880,15 @@ function start() {
                 ? '\nRaw-evidence overrides used for generation only: '
                     + rawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
                     + '. Source text and normal assessment protections are unchanged.' : '';
+            const roleText = Object.hasOwn(template.placement || {}, 'role') ? 'role is set by entry placement'
+                : 'role follows ' + (template.policy?.role === 'previous-summary' ? 'the previous summary' : 'the newest update');
             const activationText = template.policy
-                ? 'Activation keys are merged across all sources; role follows '
-                    + (template.policy.role === 'previous-summary' ? 'the previous summary' : 'the newest update') + '.'
+                ? 'Activation keys are merged across all sources; ' + roleText + '.'
                 : 'Activation settings are copied from UID ' + template.uid + '.';
+            const placementText = template.placement ? ' New summary placement: '
+                + describePlacement(template.placement) + '.' : '';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
-                + activationText + ' Estimated new summary size ~'
+                + activationText + placementText + ' Estimated new summary size ~'
                 + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
             if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
                 + '\nThe approved text will be kept in this tab for recovery until the save finishes or you close the attempt.'
@@ -863,10 +908,11 @@ function start() {
                     'Summary raw override changed. Generate and approve again.');
                 ensure(rebuilt.state && canonical(rebuilt.state) === canonical(state),
                     'Summary evidence changed. Generate and approve again.');
-                const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null);
+                const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null, placement());
                 ensure(currentTemplate.uid === template.uid
                     && canonical(activationValues(currentTemplate.entry)) === canonical(activationValues(template.entry))
                     && canonical(currentTemplate.policy ?? null) === canonical(template.policy ?? null)
+                    && canonical(currentTemplate.placement ?? null) === canonical(template.placement ?? null)
                     && canonical(currentTemplate.override ?? null) === canonical(template.override ?? null),
                 'Summary activation template changed. Generate and approve again.');
                 const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);
@@ -884,7 +930,7 @@ function start() {
         while (!signal.aborted) {
             task.guard();
             if (historyMode && !reports.size) {
-                const batches = unresolvedSummaryBatches(log?.history || [], scope.book);
+                const batches = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
                 if (batches.length && await savedStateMatches()) {
                     for (const batch of batches) {
                         const report = batch.awaitingCreate ? { unallocated: true } : await inspectSummaryBatch(batch, data);
@@ -982,7 +1028,7 @@ function start() {
                         'Changed winners require a revised draft.');
                     pendingDraft.maxTokens = maxTokens;
                     if (!confirm(question + winnerNotice(rebuilt.state) + '\nOutput limit per request: ' + maxTokens + ' tokens. No changes will be applied.')) continue;
-                    ensure(!unresolvedSummaryBatches(log.history, scope.book).length, 'Resolve the unresolved summary batch first.');
+                    ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length, 'Resolve the unresolved summary batch first.');
                     await task.check();
                     await runDraft({ ...pendingDraft, state: rebuilt.state, maxTokens });
                     continue;
@@ -1018,7 +1064,54 @@ function start() {
                     requestAnimationFrame(() => { summaryManager.scrollIntoView({ block: 'nearest' }); profileSelector.focus(); });
                     return;
                 }
-                if ((choice === 'assess' || choice === 'apply') && recoveryPending(scope.book)) return;
+                if (choice === 'migrate') {
+                    ensure(writable && navigator.locks, 'Migration writes unavailable');
+                    const approvedPlacement = placement();
+                    const plan = migrationPlan(data, approvedPlacement);
+                    if (!plan.changes.length) {
+                        notify('All ' + plan.entryCount + ' recognized update entries already use this placement.');
+                        continue;
+                    }
+                    const uids = [...new Set(plan.changes.map(change => change.uid))];
+                    if (!confirm(scopeLabel(scope) + '\nMigrate all ' + plan.entryCount
+                        + ' recognized update entries to ' + describePlacement(approvedPlacement) + '? '
+                        + plan.changes.length + ' fields on ' + uids.length + ' entries will change.\nUIDs ' + uids.join(', ')
+                        + '\nContent, profiles, activation state and non-placement fields stay unchanged. No model requests are sent.'
+                        + '\nConfirm no other session or editor is writing this book.')) continue;
+                    progress.hidden = false;
+                    progress.className = 'nr-migration-progress';
+                    progress.max = plan.changes.length;
+                    progress.value = 0;
+                    progress.setAttribute('aria-label', 'Update entry migration progress');
+                    progress.setAttribute('aria-valuetext', '0 of ' + plan.changes.length + ' fields verified');
+                    label.textContent = 'Migration · 0/' + plan.changes.length + ' fields verified';
+                    let result;
+                    await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
+                        ensure(lock, 'Another tab is reconciling this book.');
+                        await task.check();
+                        task.writing = true;
+                        const io = hostIO({ context, scope, guard: task.guard, persist: () => {},
+                            verifyTimeout: settings.verifyTimeout,
+                            expect: expected => { task.expected = canonical(expected); },
+                            progress: uid => { label.textContent = 'Writing migration UID ' + uid
+                                + ' · ' + progress.value + '/' + progress.max + ' verified'; } });
+                        io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Inspect the last migration field before retrying.');
+                        result = await migrateUpdateEntries({ data: task.data, placement: approvedPlacement, io,
+                            onProgress: ({ uid, field, completed, total }) => {
+                                progress.value = completed;
+                                progress.setAttribute('aria-valuetext', completed + ' of ' + total + ' fields verified');
+                                label.textContent = 'Migration verified ' + completed + '/' + total
+                                    + ' · UID ' + uid + ' · ' + field;
+                            } });
+                        task.writing = false;
+                    });
+                    label.textContent = 'Migration complete · ' + result.changedFields + '/'
+                        + plan.changes.length + ' fields verified';
+                    notify('Migration complete · ' + result.changedEntries + ' entries · '
+                        + result.changedFields + ' fields verified.');
+                    return;
+                }
+                if ((choice === 'assess' || choice === 'apply') && recoveryPending(scope.book, task.data)) return;
                 if (choice === 'assess') {
                     const missing = pending();
                     const reassess = !missing.some(([,rows])=>rows.length);
@@ -1026,7 +1119,7 @@ function start() {
                     if (await assessGroups(groups, reassess)) selected.clear();
                     continue;
                 }
-                ensure(!unresolvedSummaryBatches(log?.history || [], scope.book).length,
+                ensure(!unresolvedSummaryBatches(log?.history || [], scope.book, task.data).length,
                     'Resolve the unresolved summary batch in History before writing.');
                 const undo = choice !== 'apply';
                 const rows = [...selected];

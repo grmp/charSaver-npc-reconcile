@@ -45,8 +45,8 @@ const cleanBlock = (minute, trust = 'high') => '<npc_update name="Lena" timestam
 const malformedBlock = () => '<npc_update name="Lena" timestamp="' + stamp(1) + '">\n'
     + '- Relationships=\n  - Marcus= role=partner; trust=low\n  - broken row\n'
     + '- Beliefs= Keep this qualification\n</npc_update>';
-const entry = (uid, content, order) => ({ uid, content, order, comment: uid ? 'Update #' + uid + ' for Lena' : 'Profile',
-    disable: false, key: ['Lena'] });
+const entry = (uid, content, order) => ({ uid, content, order, depth: 4, probability: order,
+    comment: uid ? 'Update #' + uid + ' for Lena' : 'Profile', disable: false, key: ['Lena'] });
 const fixture = () => ({ entries: {
     0: entry(0, '<npc name="Lena">Synthetic profile</npc>', 0),
     1: entry(1, malformedBlock(), 1),
@@ -64,7 +64,8 @@ const parseArray = value => {
 };
 const c = {
     extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
-        summaryTimeout: 1, summaryInputLimit: 120000 }, connectionManager: { profiles: [
+        summaryTimeout: 1, summaryInputLimit: 120000, entryOrder: 2, entryDepth: 4,
+        entryPosition: 0, entryRole: 0, entryOutletName: '' }, connectionManager: { profiles: [
         { id: 'p1', name: 'Synthetic profile', api: 'openai', mode: 'cc' },
     ] }, disabledExtensions: [] },
     chatMetadata: { characterSaverWorld: 'Example' }, characters: [], eventSource,
@@ -77,7 +78,8 @@ const c = {
             assert.equal(args.file, 'Example');
             assert.ok(input.disabled && modal());
             const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
-            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [] };
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [], order: 100, depth: 4,
+                position: 0, role: 0, outletName: '', probability: 100 };
             writes.push(['create', uid]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
             return String(uid);
@@ -87,7 +89,7 @@ const c = {
             assert.ok(input.disabled && modal());
             const target = data.entries[args.uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
             if (args.field === 'disable') target.disable = decoded === 'true';
-            else if (args.field === 'order') target[args.field] = Number(decoded);
+            else if (typeof target[args.field] === 'number') target[args.field] = Number(decoded);
             else if (Array.isArray(target[args.field])) target[args.field] = parseArray(decoded);
             else target[args.field] = decoded;
             writes.push(['set', Number(args.uid), args.field, decoded]);

@@ -73,7 +73,8 @@ const c = {
             assert.equal(args.file, 'Example');
             assert.ok(input.disabled && modal());
             const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
-            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [] };
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [],
+                order: 100, depth: 4, position: 0, role: 0, outletName: '' };
             writes.push(['create', uid]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
             return String(uid);
@@ -84,6 +85,7 @@ const c = {
             const target = data.entries[args.uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
             if (args.field === 'disable') target.disable = decoded === 'true';
             else if (Array.isArray(target[args.field])) target[args.field] = parseArray(decoded);
+            else if (typeof target[args.field] === 'number') target[args.field] = Number(decoded);
             else target[args.field] = decoded;
             writes.push(['set', Number(args.uid), args.field, decoded]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
@@ -234,6 +236,25 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     find('Close / cancel').onclick();
     await run;
     assert.ok(!input.disabled && !form.inert && !modal());
+    // Branch the fixture to exercise a manual edit, then resume the pristine undo case.
+    const pristine = storage.get(appliedJournalKey), pristineEntry = structuredClone(data.entries[uid]);
+    const priorWrites = writes.length;
+    data.entries[uid].order = 888;
+    const edited = find('Scan now').onclick();
+    await until(() => find('History'));
+    assert.equal(find('Acknowledge manual resolution'), undefined);
+    find('History').onclick();
+    await until(() => find('Undo summary compaction'));
+    assert.ok(find('Undo summary compaction').disabled);
+    assert.ok(find('Edited after completion. Your changes are preserved. Undo is unavailable.'));
+    find('Close / cancel').onclick();
+    await edited;
+    assert.ok(!input.disabled && !form.inert && !modal());
+    assert.equal(data.entries[uid].order, 888);
+    assert.equal(writes.length, priorWrites);
+    assert.equal(requests.length, 2);
+    data.entries[uid] = pristineEntry;
+    storage.set(appliedJournalKey, pristine);
     const undo = find('Reconciliation history').onclick();
     await until(() => find('Undo summary compaction'));
     find('Undo summary compaction').onclick();

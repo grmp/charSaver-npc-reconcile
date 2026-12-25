@@ -10,13 +10,14 @@ class Element {
         this.children = [];
         this.value = this.textContent = '';
         this.inert = this.disabled = false;
+        this.attributes = {};
     }
     append(child) { this.children.push(child); child.parent = this; }
     add(child) { this.append(child); }
     replaceChildren() { this.children = []; }
     remove() { this.parent.children = this.parent.children.filter(c => c !== this); }
     addEventListener() {}
-    setAttribute() {}
+    setAttribute(key, value) { this.attributes[key] = String(value); }
     showModal() { this.open = true; }
     get tree() { return [this,...this.children.flatMap(n=>n.tree)]; }
 }
@@ -46,7 +47,9 @@ const c = {
     SlashCommandParser:{commands:{setentryfield:{callback:async ({uid,field},value)=>{
         assert.ok(input.disabled && modal());
         writes.push([uid,field,value]);
-        data.entries[uid][field]=value==='true';
+        if (field === 'disable') data.entries[uid][field] = value === 'true';
+        else if (typeof data.entries[uid][field] === 'number') data.entries[uid][field] = Number(value);
+        else data.entries[uid][field] = value;
         await eventSource.emit('WORLDINFO_UPDATED','Example',data);
     }}}},
 };
@@ -107,6 +110,48 @@ test('full modal lifecycle, importer wait, assessment approval, apply, undo, cha
         await scan;
         assert.ok(!input.disabled && !modal());
         assert.equal(writes.length,2);
+    }
+    await eventSource.emit('GENERATION_ENDED');
+    for (const uid of [1, 2, 3]) {
+        data.entries[uid].comment = 'Update #' + uid + ' for Lena';
+        data.entries[uid].order = 100;
+        data.entries[uid].depth = 4;
+        data.entries[uid].position = 0;
+    }
+    const placementControl = (label, tag = 'input') => body.tree.find(element => element.tag === 'span'
+        && element.textContent === label).parent.children.find(element => element.tag === tag);
+    const order = placementControl('Lorebook order'), depth = placementControl('In-chat depth');
+    order.value = '42'; order.valueAsNumber = 42; order.onchange();
+    depth.value = '7'; depth.valueAsNumber = 7; depth.onchange();
+    const position = placementControl('Prompt position', 'select');
+    position.value = '1'; position.onchange();
+    const migration = find('Scan now').onclick();
+    await until(() => find('Migrate all update entries'));
+    const bar = modal().tree.find(element => element.tag === 'progress');
+    find('Migrate all update entries').onclick();
+    await until(() => bar.className === 'nr-migration-progress' && bar.hidden === false);
+    assert.equal(bar.max, 9);
+    assert.equal(bar.attributes['aria-label'], 'Update entry migration progress');
+    await migration;
+    assert.equal(bar.value, 9);
+    assert.equal(bar.hidden, false);
+    assert.equal(bar.attributes['aria-valuetext'], '9 of 9 fields verified');
+    for (const uid of [1, 2, 3]) {
+        assert.equal(data.entries[uid].order, 42);
+        assert.equal(data.entries[uid].depth, 7);
+        assert.equal(data.entries[uid].position, 1);
+    }
+    assert.equal(data.entries[0].order, undefined);
+    assert.equal(data.entries[0].depth, undefined);
+    assert.equal(data.entries[0].position, undefined);
+    assert.equal(writes.filter(write => write[1] === 'order').length, 3);
+    assert.equal(writes.filter(write => write[1] === 'depth').length, 3);
+    assert.equal(writes.filter(write => write[1] === 'position').length, 3);
+    for (const uid of [1, 2, 3]) {
+        data.entries[uid].comment = '';
+        delete data.entries[uid].order;
+        delete data.entries[uid].depth;
+        delete data.entries[uid].position;
     }
     const settings = c.extensionSettings.npcReconcile, persisted = settings.assessedCache;
     assert.ok(persisted);

@@ -3,6 +3,7 @@ import { scoreFailures } from './decision.js';
 import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
+import { describePlacement } from './placement.js';
 
 export function el(parent, tag, text = '', cls = '') {
     const node = document.createElement(tag);
@@ -229,10 +230,16 @@ function evidence(details, row, usage, protectionLines = []) {
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
     summaryMode = false, summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
-    summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '' }) {
+    summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '', placement = null }) {
     if (notice) {
         const panel = el(main, 'div', notice, 'nr-reason nr-persistent-notice');
         panel.setAttribute('role', 'status');
+    }
+    if (placement) {
+        const migrate = button(footer, 'Migrate all update entries', () => choose('migrate'));
+        migrate.disabled = !writable || Boolean(writeBlocked);
+        migrate.setAttribute('title', 'Apply ' + describePlacement(placement)
+            + ' to existing update entries after confirmation');
     }
     if (summaryEnabled) {
         const modes = el(main, 'div', '', 'nr-modes');
@@ -266,13 +273,13 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             let sources = [], conflictFields = [];
             try {
                 sources = activationSources(group);
-                conflictFields = activationConflictFields(group);
+                conflictFields = activationConflictFields(group, placement);
             } catch (error) {
                 activationError = error.message;
                 sources = []; conflictFields = [];
             }
             if (!identityProblem && !built.reason && !activationError) {
-                try { template = activationTemplate(group, built.state); }
+                try { template = activationTemplate(group, built.state, null, placement); }
                 catch (error) { activationError = error.message; }
             }
             const row = el(group.rows.length ? section : archive, 'div', '', 'nr-summary-row');
@@ -294,8 +301,10 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 ? 'Review settings and sources' : 'Sources and advanced settings');
 
             if (template) el(options, 'div', 'Activation template UID ' + template.uid
-                + (template.policy ? ' · Keys merged · Role from '
-                    + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update') : ''), 'nr-help');
+                + (template.policy ? ' · Keys merged · '
+                    + (Object.hasOwn(template.placement || {}, 'role') ? 'Role from entry placement' : 'Role from '
+                        + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update')) : '')
+                + (template.placement ? ' · ' + describePlacement(template.placement) : ''), 'nr-help');
             let activationSelector = null;
             const rawBoxes = [];
             const selectedActivation = () => {
@@ -312,7 +321,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 const preview = summaryEvidence(group, summaryInputLimit, rawOverrides, winners);
                 let previewReason = identityProblem || preview.reason || '';
                 if (!previewReason) {
-                    try { activationTemplate(group, preview.state, activationOverride); }
+                    try { activationTemplate(group, preview.state, activationOverride, placement); }
                     catch (error) { previewReason = error.message; }
                 }
                 const unavailable = !summaryWritable || !summaryConfigured || Boolean(writeBlocked);

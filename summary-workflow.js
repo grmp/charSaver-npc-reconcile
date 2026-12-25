@@ -1,6 +1,10 @@
 import { analyze, canonical, hash, summaryComment } from './analysis.js';
 import { conflictOptions, summaryEvidence, summaryBlockerReason, summaryRawEvidenceProblem, validateSummaryContent } from './summary.js';
 import { ensure } from './workflow.js';
+import { normalizePlacement } from './placement.js';
+import { encodeLiteral } from './literal.js';
+
+export { encodeLiteral };
 
 export const activationFields = Object.freeze([
     'key', 'keysecondary', 'constant', 'vectorized', 'selective', 'selectiveLogic', 'addMemo',
@@ -20,8 +24,8 @@ export function activationValues(entry) {
 }
 
 const activationPolicyFields = new Set(['key', 'role']);
-const comparableActivationValues = values => Object.fromEntries(Object.entries(values)
-    .filter(([field]) => !activationPolicyFields.has(field)));
+const comparableActivationValues = (values, placement) => Object.fromEntries(Object.entries(values)
+    .filter(([field]) => !activationPolicyFields.has(field) && !Object.hasOwn(placement || {}, field)));
 const activationRole = entry => entry.role ?? 0;
 const activationKeys = entry => {
     const value = entry.key;
@@ -37,19 +41,22 @@ const defaultActivationEntry = entry => entry.key === null || entry.role === nul
     ...(entry.role === null ? { role: 0 } : {}),
 } : entry;
 
-export function activationTemplate(group, state, override = null) {
+export function activationTemplate(group, state, override = null, placement = null) {
     const rows = [...group.summaries, ...group.rows];
+    const normalizedPlacement = normalizePlacement(placement);
+    const withPlacement = template => normalizedPlacement ? { ...template,
+        entry: { ...template.entry, ...normalizedPlacement }, placement: normalizedPlacement } : template;
     ensure(rows.length, 'Summary activation template missing');
     if (override === null) {
         const values = rows.map(row => validateActivation(row.entry));
-        const comparable = values.map(value => canonical(comparableActivationValues(value)));
+        const comparable = values.map(value => canonical(comparableActivationValues(value, normalizedPlacement)));
         ensure(comparable.every(value => value === comparable[0]),
             'Conflicting activation settings across summary sources');
         const previous = group.summaries[0] || null;
         const uid = previous?.entry.uid ?? state.updates.at(-1)?.uid;
         const base = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
         ensure(base, 'Summary activation template missing');
-        if (!previous) {
+        if (!previous && !Object.hasOwn(normalizedPlacement || {}, 'role')) {
             const times = state.updates.map(update => Date.parse(update.timestamp + 'Z'));
             const latest = Math.max(...times);
             const latestUids = new Set(state.updates.filter((update, index) => times[index] === latest)
@@ -61,8 +68,8 @@ export function activationTemplate(group, state, override = null) {
         }
         const keys = mergedActivationKeys(rows), baseKeys = Object.hasOwn(base, 'key') ? base.key : [];
         const entry = canonical(baseKeys) === canonical(keys) ? base : { ...base, key: keys };
-        return { uid, entry: defaultActivationEntry(entry),
-            policy: { key: 'union', role: previous ? 'previous-summary' : 'latest-update' } };
+        return withPlacement({ uid, entry: defaultActivationEntry(entry),
+            policy: { key: 'union', role: previous ? 'previous-summary' : 'latest-update' } });
     }
     ensure(typeof override === 'object' && !Array.isArray(override)
         && override.kind === 'activation-template' && Number.isSafeInteger(override.uid)
@@ -73,11 +80,9 @@ export function activationTemplate(group, state, override = null) {
     const sourceFingerprint = canonical(sources.map(({ uid, values }) => ({ uid, values })));
     ensure(!Object.hasOwn(override, 'sourceFingerprint') || override.sourceFingerprint === sourceFingerprint,
         'Summary activation template changed. Generate and approve again.');
-    return { uid: selected.uid, entry: defaultActivationEntry(selected.row.entry),
-        override: { kind: 'activation-template', uid: selected.uid, confirmed: true, sourceFingerprint } };
+    return withPlacement({ uid: selected.uid, entry: defaultActivationEntry(selected.row.entry),
+        override: { kind: 'activation-template', uid: selected.uid, confirmed: true, sourceFingerprint } });
 }
-
-export const encodeLiteral = value => String(value).replace(/\\(?=[{}|])/g, '\\\\');
 
 export function encodeValue(value) {
     if (Array.isArray(value)) {
@@ -105,9 +110,11 @@ export function activationSources(group) {
     }));
 }
 
-export function activationConflictFields(group) {
+export function activationConflictFields(group, placement = null) {
     const sources = activationSources(group), conflicting = [];
+    const normalizedPlacement = normalizePlacement(placement);
     for (const field of activationFields) {
+        if (Object.hasOwn(normalizedPlacement || {}, field)) continue;
         const marks = new Set(sources.map(({ values }) => {
             const normalized = { ...values };
             if (!Object.hasOwn(normalized, 'key') || normalized.key == null) normalized.key = [];
@@ -135,10 +142,11 @@ const rawOverrideMarks = state => {
 
 export async function createSummaryBatch(scope, group, state, content, template) {
     const rawOverrides = rawOverrideMarks(state);
-    const expected = activationTemplate(group, state, template.override);
+    const expected = activationTemplate(group, state, template.override, template.placement ?? null);
     ensure(expected.uid === template.uid
         && canonical(activationValues(expected.entry)) === canonical(activationValues(template.entry))
         && canonical(expected.policy ?? null) === canonical(template.policy ?? null)
+        && canonical(expected.placement ?? null) === canonical(template.placement ?? null)
         && canonical(overrideMark(expected.override)) === canonical(overrideMark(template.override)),
     'Summary activation template changed or conflicts with another source');
     const rows = [...group.summaries, ...group.rows];
@@ -155,6 +163,7 @@ export async function createSummaryBatch(scope, group, state, content, template)
     };
     if (expected.override)
         batch.activationOverride = { kind: 'activation-template', uid: expected.uid, confirmed: true };
+    if (expected.placement) batch.placement = { ...expected.placement };
     if (rawOverrides.length) batch.rawOverrides = rawOverrides;
     return batch;
 }
@@ -192,6 +201,8 @@ export async function applySummary({ batch, name, state, content, template, data
     ensure(Array.isArray(journaledRaw) && canonical(journaledRaw) === canonical(requestedRaw),
         'Summary raw override changed. Generate and approve again.');
     const values = validateActivation(template.entry);
+    ensure(canonical(batch.placement ?? null) === canonical(template.placement ?? null),
+        'Summary placement changed. Generate and approve again.');
     ensure(await hash(state) === batch.evidenceMark && await hash(content) === batch.contentHash
         && await hash(activationValues(template.entry)) === batch.templateHash,
     'Summary evidence or activation template changed. Generate and approve again.');
@@ -398,7 +409,7 @@ export async function summaryContinuation(batch, data, draft) {
     ensure(canonical(rows.map(row => row.entry.uid)) === canonical(sources.map(source => source.uid)));
     const state = await approvedState(group, batch);
     validateSummaryContent(content, state.output, state.winners);
-    const template = activationTemplate(group, state, batch.activationOverride);
+    const template = activationTemplate(group, state, batch.activationOverride, batch.placement ?? null);
     const values = validateActivation(template.entry);
     ensure(template.uid === batch.templateUid && await hash(values) === batch.templateHash);
     if (allocate) return { name: group.name, content, values, remaining, uid, allocate };
@@ -439,7 +450,7 @@ export async function replacementPlan(batch, data, draft) {
         'The active sources changed. Check World Info.');
     const state = await approvedState(group, batch);
     validateSummaryContent(content, state.output, state.winners);
-    const template = activationTemplate(group, state, batch.activationOverride);
+    const template = activationTemplate(group, state, batch.activationOverride, batch.placement ?? null);
     ensure(template.uid === batch.templateUid && await hash(validateActivation(template.entry)) === batch.templateHash,
         'The approved activation settings changed.');
     return { replacement: true, allocate: true, uid: report.uid, remaining: sources.map(s => s.uid),
@@ -496,11 +507,50 @@ export function summaryScanProblem(scan, onlyName = null) {
     return '';
 }
 
-export function unresolvedSummaryBatches(history, book) {
-    return history.filter(batch => {
+// An edit after a completed save revokes undo ownership. It is not an
+// interrupted write. Check the current structure without renewing any hashes.
+function intactEditedBatch(batch, data, scan, later) {
+    const [created, ...sources] = batch.items;
+    if (batch.undoStarted || created?.operation !== 'create' || created.uid !== batch.summaryUid
+        || !sources.length || new Set(batch.items.map(i => i.uid)).size !== batch.items.length
+        || batch.items.some(i => !Number.isSafeInteger(i.uid) || data.entries[i.uid]?.uid !== i.uid)) return false;
+    const projected = {};
+    for (const item of sources) {
+        const entry = data.entries[item.uid];
+        if (item.operation !== 'disable' || item.before !== false || entry.disable !== true
+            || !['verified', 'changed externally'].includes(item.status)) return false;
+        projected[item.uid] = { ...entry, disable: false };
+    }
+    // Parse disabled originals in isolation. This projection never reaches the host.
+    const previous = analyze({ entries: projected }, 0);
+    const [group] = previous.groups;
+    if (previous.invalid.length || previous.groups.length !== 1
+        || group.rows.length + group.summaries.length !== sources.length) return false;
+    const entry = data.entries[created.uid];
+    if (entry.disable === true) {
+        // A subsequent compaction can legitimately retire an edited summary.
+        return entry.comment === summaryComment(group.name)
+            && later.some(next => next.book === batch.book && next.kind === 'summary'
+                && next.status === 'complete' && next.items.some(i => i.operation === 'disable'
+                    && i.uid === created.uid && i.before === false
+                    && ['verified', 'changed externally'].includes(i.status)));
+    }
+    if (entry.disable !== false || !['verified', 'changed externally', 'superseded'].includes(created.status)
+        || summaryScanProblem(scan, group.name)) return false;
+    const current = scan.groups.find(g => g.name === group.name);
+    return current?.summaries.length === 1 && current.summaries[0].entry.uid === created.uid;
+}
+
+export function unresolvedSummaryBatches(history, book, data) {
+    let scan;
+    return history.filter((batch, index) => {
         if (batch.book !== book || batch.kind !== 'summary' || batch.status === 'resolved') return false;
-        if (batch.status === 'complete') return !batch.items.length
-            || batch.items.some(item => !['verified', 'superseded'].includes(item.status));
+        if (batch.status === 'complete') {
+            if (data?.entries && batch.items.some(i => i.status === 'changed externally')
+                && batch.items.every(i => ['verified', 'superseded', 'changed externally'].includes(i.status)))
+                return !intactEditedBatch(batch, data, scan ??= analyze(data, 0), history.slice(index + 1));
+            return !batch.items.length || batch.items.some(item => !['verified', 'superseded'].includes(item.status));
+        }
         if (batch.status === 'restored') return !batch.items.length
             || batch.items.some(item => item.status !== 'restored');
         return true;
