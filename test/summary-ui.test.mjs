@@ -516,8 +516,11 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     await until(() => find('Optimize'));
     find('Optimize').onclick();
     await until(() => find('Apply selected'));
-    assert.equal(requests.length, 3);
-    assert.ok(find('Below 15%'));
+    assert.equal(requests.length, 4);
+    const boxes = modal().tree.filter(node => node.type === 'checkbox');
+    assert.equal(boxes.length, 2);
+    assert.equal(boxes.filter(box => box.checked).length, 1);
+    assert.ok(boxes.every(box => !box.disabled));
     assert.ok(find('Validated'));
     assert.equal(writes.length, before);
     find('Apply selected').onclick();

@@ -48,13 +48,13 @@ test('exact ID counting refuses estimates, failed round trips and tokenizer chan
     api.getFriendlyTokenizerName = () => ({ tokenizerId: 0, tokenizerKey: 'none', tokenizerName: 'Estimate' });
     assert.throws(() => exact.check());
     assert.throws(() => exactTokenizer(api));
-    assert.equal(savings(1000, 850).eligible, true);
-    assert.equal(savings(1000, 851).eligible, false);
-    assert.equal(savings(100000, 85001).eligible, false);
+    assert.equal(savings(1000, 850).preselected, true);
+    assert.equal(savings(1000, 851).preselected, false);
+    assert.equal(savings(100000, 85001).preselected, false);
     assert.throws(() => savings(0, 0));
 });
 
-test('each active summary alone is sent, including one without updates, with no second call below threshold', async () => {
+test('each active summary alone is sent, including one without updates, with independent validation at any savings', async () => {
     const { result, calls } = await assess(fixture());
     assert.deepEqual(result.map(r => r.uid), [1, 2]);
     assert.ok(result.every(row => row.validated));
@@ -65,8 +65,8 @@ test('each active summary alone is sent, including one without updates, with no 
         assert.deepEqual(state.coverageIds, ['summary:' + state.previousSummary.uid]);
     }
     const below = await assess(fixture(), { counter: { ...counter, count: () => 100 } });
-    assert.equal(below.calls.length, 2);
-    assert.ok(below.result.every(row => !row.validated && row.reason === 'Below 15%'));
+    assert.equal(below.calls.length, 4);
+    assert.ok(below.result.every(row => row.validated && !row.preselected));
 });
 
 test('ambiguous and malformed summaries stay visible and blocked', async () => {
@@ -228,4 +228,39 @@ test('loss of coordination between generation and validation stops the entire as
             coverage: [{ id: 'summary:1', disposition: 'preserved', reason: '' }] });
     }), /Host changed/);
     assert.equal(requests, 1);
+});
+
+test('manual selection applies validated drafts below 15%, at equal cost and at higher cost', async t => {
+    const nodes = [];
+    const createElement = tag => {
+        const node = { tag, append: noop };
+        nodes.push(node);
+        return node;
+    };
+    globalThis.document = { createElement };
+    t.after(() => { delete globalThis.document; });
+    for (const after of [851, 1000, 1050]) {
+        nodes.length = 0;
+        const data = fixture(), label = {};
+        const meter = { check: noop, count: text => text.includes('shelter. Find') ? 1000 : after };
+        const { result } = await assess(data, { counter: meter });
+        let choice;
+        renderOptimizations({ main: createElement('main'), footer: createElement('footer'), label, writable: true,
+            rows: result, tokenizer: 'Synthetic', choose: value => choice = value });
+        const box = nodes.find(node => node.tag === 'input');
+        const apply = nodes.find(node => node.textContent === 'Apply selected');
+        assert.equal(box.checked, false);
+        assert.equal(box.disabled, false);
+        assert.equal(apply.disabled, true);
+        box.checked = true;
+        box.onchange();
+        assert.equal(apply.disabled, false);
+        if (after > 1000) assert.match(label.textContent, /50 extra tokens/);
+        apply.onclick();
+        const { args, stored } = setup(data, choice.selected);
+        await applyOptimizations({ ...args, counter: meter });
+        assert.equal(stored.entries[1].disable, true);
+        assert.equal(stored.entries[6].content, result[0].content);
+        assert.deepEqual(stored.entries[2], data.entries[2]);
+    }
 });

@@ -678,7 +678,7 @@ function start() {
                 return;
             }
             if (optimization) renderOptimizations({ main, footer, label, rows: optimization.rows,
-                tokenizer: optimization.counter.name, writable: summaryWritable, choose });
+                tokenizer: optimization.counter.name, selection: optimization.selection, writable: summaryWritable, choose });
             else if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
                 state: proposal.state, result: proposal.result, template: proposal.template, choose });
             else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
@@ -1030,6 +1030,7 @@ function start() {
                 if (choice === 'discardOptimizations') { optimization = null; continue; }
                 if (choice?.type === 'applyOptimizations') {
                     if (await saveOptimizations(choice.selected)) return;
+                    optimization.selection = choice.selected;
                     continue;
                 }
                 if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }

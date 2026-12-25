@@ -259,7 +259,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
         const count = scan.groups.reduce((n, g) => n + g.summaries.length, scan.invalid.filter(r => r.summary).length);
         if (count) {
             el(section, 'h3', 'Optimize active summaries');
-            el(section, 'p', count + ' active · Only validated savings of at least 15% qualify. Updates stay unchanged.', 'nr-help');
+            el(section, 'p', count + ' active · Validated drafts saving at least 15% are preselected. Updates stay unchanged.', 'nr-help');
             button(section, 'Optimize', () => choose('optimize')).disabled = !summaryConfigured || Boolean(writeBlocked);
         }
         el(section, 'h3', 'Combine updates by NPC');
@@ -719,16 +719,17 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
     button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
 }
 
-export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose }) {
-    const picked = new Set(rows.filter(row => row.validated));
+export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection }) {
+    const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
     el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
     el(main, 'p', 'Full entry token counts using ' + tokenizer
-        + '. Review each comparison for missing details. Validation can miss errors.', 'nr-help');
+        + '. Savings of 15% or more are preselected. You can select any other validated draft, even if it uses more tokens. Review each comparison for missing details. Validation can miss errors.', 'nr-help');
     const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
     button(footer, 'Back to summaries', () => choose('discardOptimizations'));
     function refresh() {
         const saved = [...picked].reduce((n, row) => n + row.before - row.after, 0);
-        label.textContent = (writable ? '' : 'Review only · ') + picked.size + ' selected · ' + saved + ' tokens saved';
+        label.textContent = (writable ? '' : 'Review only · ') + picked.size + ' selected · '
+            + (saved < 0 ? -saved + ' extra tokens' : saved + ' tokens saved');
         apply.disabled = !writable || !picked.size;
     }
     for (const row of rows) {

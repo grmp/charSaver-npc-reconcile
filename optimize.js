@@ -6,7 +6,7 @@ import { ensure } from './workflow.js';
 
 export function savings(before, after) {
     ensure([before, after].every(n => Number.isSafeInteger(n) && n > 0), 'Invalid token count.');
-    return { before, after, eligible: 100n * BigInt(after) <= 85n * BigInt(before) };
+    return { before, after, preselected: 100n * BigInt(after) <= 85n * BigInt(before) };
 }
 
 function prepare(group, limit) {
@@ -73,10 +73,6 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             continue;
         }
         const item = { ...row, ...counts, content };
-        if (!counts.eligible) {
-            results.push({ ...item, reason: 'Below 15%' });
-            continue;
-        }
         progress(row, 'Validating');
         try {
             await validateOptimization(row.state, proposal, config, signal, request);
@@ -90,15 +86,14 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
 }
 
 function preflight(scan, item, counter, limit) {
-    ensure(verified.get(item) === counter && item.validated && item.eligible, 'Unverified optimization.');
+    ensure(verified.get(item) === counter && item.validated, 'Unverified optimization.');
     const problem = summaryScanProblem(scan, item.name);
     ensure(!problem, problem);
     const group = scan.groups.find(g => g.name === item.name);
     ensure(group && canonical(group.summaries[0]?.entry) === item.fingerprint, 'Original summary changed.');
     const prepared = prepare(group, limit);
     validateSummaryContent(item.content, prepared.state.output);
-    ensure(counter.count(item.original) === item.before && counter.count(item.content) === item.after
-        && savings(item.before, item.after).eligible, 'Token counts changed. Run Optimize again.');
+    ensure(counter.count(item.original) === item.before && counter.count(item.content) === item.after, 'Token counts changed. Run Optimize again.');
     return prepared;
 }
 
