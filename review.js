@@ -3,6 +3,7 @@ import { scoreFailures } from './decision.js';
 import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
+import { describePlacement } from './placement.js';
 
 export function el(parent, tag, text = '', cls = '') {
     const node = document.createElement(tag);
@@ -237,7 +238,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     if (placement) {
         const migrate = button(footer, 'Migrate all update entries', () => choose('migrate'));
         migrate.disabled = !writable || Boolean(writeBlocked);
-        migrate.setAttribute('title', 'Apply order ' + placement.order + ' and depth ' + placement.depth
+        migrate.setAttribute('title', 'Apply ' + describePlacement(placement)
             + ' to existing update entries after confirmation');
     }
     if (summaryEnabled) {
@@ -300,10 +301,10 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 ? 'Review settings and sources' : 'Sources and advanced settings');
 
             if (template) el(options, 'div', 'Activation template UID ' + template.uid
-                + (template.policy ? ' · Keys merged · Role from '
-                    + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update') : '')
-                + (template.placement ? ' · Order ' + template.placement.order
-                    + ' · Depth ' + template.placement.depth : ''), 'nr-help');
+                + (template.policy ? ' · Keys merged · '
+                    + (Object.hasOwn(template.placement || {}, 'role') ? 'Role from entry placement' : 'Role from '
+                        + (template.policy.role === 'previous-summary' ? 'previous summary' : 'newest update')) : '')
+                + (template.placement ? ' · ' + describePlacement(template.placement) : ''), 'nr-help');
             let activationSelector = null;
             const rawBoxes = [];
             const selectedActivation = () => {

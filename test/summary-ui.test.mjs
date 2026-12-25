@@ -73,7 +73,8 @@ const c = {
             assert.equal(args.file, 'Example');
             assert.ok(input.disabled && modal());
             const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
-            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [], order: 100, depth: 4 };
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [],
+                order: 100, depth: 4, position: 0, role: 0, outletName: '' };
             writes.push(['create', uid]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
             return String(uid);

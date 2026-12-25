@@ -53,7 +53,7 @@ export function activationTemplate(group, state, override = null, placement = nu
         const uid = previous?.entry.uid ?? state.updates.at(-1)?.uid;
         const base = previous?.entry || group.rows.find(row => row.entry.uid === uid)?.entry;
         ensure(base, 'Summary activation template missing');
-        if (!previous) {
+        if (!previous && !Object.hasOwn(normalizedPlacement || {}, 'role')) {
             const times = state.updates.map(update => Date.parse(update.timestamp + 'Z'));
             const latest = Math.max(...times);
             const latestUids = new Set(state.updates.filter((update, index) => times[index] === latest)

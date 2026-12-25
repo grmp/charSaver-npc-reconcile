@@ -3,7 +3,7 @@ import { analyze, canonical, estimate, hash, invalidScopes } from './analysis.js
 import { connection, assess } from './decision.js';
 import { exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
-import { migrateUpdateEntries, migrationPlan, normalizePlacement } from './placement.js';
+import { describePlacement, migrateUpdateEntries, migrationPlan, normalizePlacement, positionNames, roleNames } from './placement.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
@@ -20,7 +20,8 @@ const scopeLabel = s => (s.book || 'No lorebook selected') + ' · ' + s.scope
     + ' — Changes may affect every chat sharing this lorebook.';
 const usage = d => d.ms == null ? '' : ' · ' + d.ms + ' ms · ' + (d.usage ?
     'Provider tokens (in/out) ' + d.usage.join('/') : 'Usage unavailable');
-const placementNumber = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+const placementNumber = (value, fallback, maximum = Infinity) =>
+    Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : fallback;
 
 // Keep only approved output in the tab, separate from the durable operation journal.
 const pendingTexts = new Map();
@@ -46,10 +47,16 @@ function start() {
         endpoint: 'http://127.0.0.1:8787/v1/systemone', model: 'jev-latest', timeout: 15,
         summaryProfile: '', summaryTokens: 4096, summaryTimeout: 120, summaryInputLimit: 120000,
         entryOrder: placementNumber(c.extensionSettings.characterSaver?.updateEntryOrder, 100),
-        entryDepth: placementNumber(c.extensionSettings.characterSaver?.updateEntryDepth, 4) };
+        entryDepth: placementNumber(c.extensionSettings.characterSaver?.updateEntryDepth, 4),
+        entryPosition: placementNumber(c.extensionSettings.characterSaver?.updateEntryPosition, 0, 7),
+        entryRole: placementNumber(c.extensionSettings.characterSaver?.updateEntryRole, 0, 2),
+        entryOutletName: String(c.extensionSettings.characterSaver?.updateEntryOutletName ?? '') };
     for (const [k,v] of Object.entries(defaults)) settings[k] ??= v;
     settings.entryOrder = placementNumber(settings.entryOrder, 100);
     settings.entryDepth = placementNumber(settings.entryDepth, 4);
+    settings.entryPosition = placementNumber(settings.entryPosition, 0, 7);
+    settings.entryRole = placementNumber(settings.entryRole, 0, 2);
+    settings.entryOutletName = String(settings.entryOutletName ?? '');
     let key = settings.savedKey || '', timer, active, cached, lastNotice = '', revision = 0;
     let assessed = parseAssessment(settings.assessedCache);
     let profileService, availableProfiles = [];
@@ -70,7 +77,8 @@ function start() {
     }
     const idle = () => !isGenerating() && !gate.imports && !gate.generating;
     const config = () => connection({ ...settings, key });
-    const placement = () => normalizePlacement({ order: settings.entryOrder, depth: settings.entryDepth });
+    const placement = () => normalizePlacement({ order: settings.entryOrder, depth: settings.entryDepth,
+        position: settings.entryPosition, role: settings.entryRole, outletName: settings.entryOutletName });
     const panel = el(document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings'), 'div', '', 'inline-drawer');
     panel.id = 'npc-reconcile-panel';
     const heading = el(panel, 'div', '', 'inline-drawer-toggle inline-drawer-header');
@@ -141,6 +149,19 @@ function start() {
         };
         return input;
     }
+    function choiceField(parent, label, name, options) {
+        const wrap = el(parent, 'label', '', 'nr-field');
+        el(wrap, 'span', label);
+        const select = el(wrap, 'select', '', 'text_pole');
+        for (const [value, text] of Object.entries(options)) select.add(new Option(text, value));
+        select.value = String(settings[name]);
+        select.onchange = () => {
+            settings[name] = Number(select.value);
+            revision++; cached = null;
+            save(); defer();
+        };
+        return select;
+    }
     field(rules, 'auto', 'Automatic local scans (charSaver selection)', 'checkbox');
     field(rules, 'interval', 'Chat messages between scans', 'number');
     field(rules, 'recent', 'Protect newest blocks', 'number', 0);
@@ -149,7 +170,10 @@ function start() {
     el(placementManager, 'summary', 'New entry placement & update migration');
     field(placementManager, 'entryOrder', 'Lorebook order', 'number', 0);
     field(placementManager, 'entryDepth', 'In-chat depth', 'number', 0);
-    el(placementManager, 'p', 'New summaries use these values. To apply them to existing update entries, open Scan now and choose Migrate all update entries. Migration requires confirmation and changes only order and depth.', 'nr-help');
+    choiceField(placementManager, 'Prompt position', 'entryPosition', positionNames);
+    choiceField(placementManager, 'At Depth role', 'entryRole', roleNames);
+    field(placementManager, 'entryOutletName', 'Outlet name', 'text');
+    el(placementManager, 'p', 'New summaries use this complete placement. Role applies only to At Depth; Outlet name applies only to Outlet. To migrate existing update entries, open Scan now and choose Migrate all update entries. Migration requires confirmation and changes only applicable placement fields.', 'nr-help');
     field(manager, 'endpoint', 'Endpoint', 'url');
     field(manager, 'model', 'Model', 'text');
     field(manager, 'timeout', 'Timeout (seconds)', 'number', 1, 600);
@@ -856,12 +880,13 @@ function start() {
                 ? '\nRaw-evidence overrides used for generation only: '
                     + rawOverrides.map(override => 'UID ' + override.uid + ' block ' + override.blockId).join(', ')
                     + '. Source text and normal assessment protections are unchanged.' : '';
+            const roleText = Object.hasOwn(template.placement || {}, 'role') ? 'role is set by entry placement'
+                : 'role follows ' + (template.policy?.role === 'previous-summary' ? 'the previous summary' : 'the newest update');
             const activationText = template.policy
-                ? 'Activation keys are merged across all sources; role follows '
-                    + (template.policy.role === 'previous-summary' ? 'the previous summary' : 'the newest update') + '.'
+                ? 'Activation keys are merged across all sources; ' + roleText + '.'
                 : 'Activation settings are copied from UID ' + template.uid + '.';
-            const placementText = template.placement ? ' New summary lorebook order ' + template.placement.order
-                + ' and in-chat depth ' + template.placement.depth + '.' : '';
+            const placementText = template.placement ? ' New summary placement: '
+                + describePlacement(template.placement) + '.' : '';
             const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
                 + activationText + placementText + ' Estimated new summary size ~'
                 + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
@@ -1049,14 +1074,17 @@ function start() {
                     }
                     const uids = [...new Set(plan.changes.map(change => change.uid))];
                     if (!confirm(scopeLabel(scope) + '\nMigrate all ' + plan.entryCount
-                        + ' recognized update entries to lorebook order ' + approvedPlacement.order
-                        + ' and in-chat depth ' + approvedPlacement.depth + '? ' + plan.changes.length
-                        + ' fields on ' + uids.length + ' entries will change.\nUIDs ' + uids.join(', ')
-                        + '\nContent, profiles, activation state and all other fields stay unchanged. No model requests are sent.'
+                        + ' recognized update entries to ' + describePlacement(approvedPlacement) + '? '
+                        + plan.changes.length + ' fields on ' + uids.length + ' entries will change.\nUIDs ' + uids.join(', ')
+                        + '\nContent, profiles, activation state and non-placement fields stay unchanged. No model requests are sent.'
                         + '\nConfirm no other session or editor is writing this book.')) continue;
                     progress.hidden = false;
+                    progress.className = 'nr-migration-progress';
                     progress.max = plan.changes.length;
                     progress.value = 0;
+                    progress.setAttribute('aria-label', 'Update entry migration progress');
+                    progress.setAttribute('aria-valuetext', '0 of ' + plan.changes.length + ' fields verified');
+                    label.textContent = 'Migration · 0/' + plan.changes.length + ' fields verified';
                     let result;
                     await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                         ensure(lock, 'Another tab is reconciling this book.');
@@ -1065,11 +1093,20 @@ function start() {
                         const io = hostIO({ context, scope, guard: task.guard, persist: () => {},
                             verifyTimeout: settings.verifyTimeout,
                             expect: expected => { task.expected = canonical(expected); },
-                            progress: uid => { label.textContent = 'Verifying migration UID ' + uid; progress.value++; } });
+                            progress: uid => { label.textContent = 'Writing migration UID ' + uid
+                                + ' · ' + progress.value + '/' + progress.max + ' verified'; } });
                         io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Inspect the last migration field before retrying.');
-                        result = await migrateUpdateEntries({ data: task.data, placement: approvedPlacement, io });
+                        result = await migrateUpdateEntries({ data: task.data, placement: approvedPlacement, io,
+                            onProgress: ({ uid, field, completed, total }) => {
+                                progress.value = completed;
+                                progress.setAttribute('aria-valuetext', completed + ' of ' + total + ' fields verified');
+                                label.textContent = 'Migration verified ' + completed + '/' + total
+                                    + ' · UID ' + uid + ' · ' + field;
+                            } });
                         task.writing = false;
                     });
+                    label.textContent = 'Migration complete · ' + result.changedFields + '/'
+                        + plan.changes.length + ' fields verified';
                     notify('Migration complete · ' + result.changedEntries + ' entries · '
                         + result.changedFields + ' fields verified.');
                     return;

@@ -64,7 +64,8 @@ const parseArray = value => {
 };
 const c = {
     extensionSettings: { npcReconcile: { savedKey: 'dummy', summaryProfile: 'p1', summaryTokens: 100,
-        summaryTimeout: 1, summaryInputLimit: 120000, entryOrder: 2, entryDepth: 4 }, connectionManager: { profiles: [
+        summaryTimeout: 1, summaryInputLimit: 120000, entryOrder: 2, entryDepth: 4,
+        entryPosition: 0, entryRole: 0, entryOutletName: '' }, connectionManager: { profiles: [
         { id: 'p1', name: 'Synthetic profile', api: 'openai', mode: 'cc' },
     ] }, disabledExtensions: [] },
     chatMetadata: { characterSaverWorld: 'Example' }, characters: [], eventSource,
@@ -77,7 +78,8 @@ const c = {
             assert.equal(args.file, 'Example');
             assert.ok(input.disabled && modal());
             const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
-            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [], order: 100, depth: 4, probability: 100 };
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [], order: 100, depth: 4,
+                position: 0, role: 0, outletName: '', probability: 100 };
             writes.push(['create', uid]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
             return String(uid);

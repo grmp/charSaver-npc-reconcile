@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add configurable lorebook order and in-chat depth for new charSaver entries and Reconcile summaries, plus an explicitly confirmed, per-field-verified migration mode for existing update entries.
+- Add configurable complete prompt placement for new charSaver entries and Reconcile summaries: order, depth, position, At Depth role and Outlet name, plus an explicitly confirmed, per-field-verified migration mode for existing update entries with a visible verified-progress bar.
 - Keep summary review open after Apply with a fresh scan and journal, add staged indeterminate progress and provider post-response reasoning display, and show detailed generation uncertainty and validation errors persistently without relaxing write blocks.
 - Restrict scan, assessment and summary evidence to classified update and summary entries; ignore non-update Cast profiles and comment/tag lookalikes while keeping every opening update envelope visible and fail-closed, remove profile gates and packet fields, version the changed evidence contract, and preserve assessment reuse and candidate notifications across ignored-only edits.
 - Add explicitly confirmed summary-only overrides for activation template conflicts and malformed relationship blocks, with combined selection, sanitized journal metadata and Apply-time revalidation; source content, source activation and all other protections remain unchanged.
