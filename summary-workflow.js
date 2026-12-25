@@ -40,6 +40,14 @@ const defaultActivationEntry = entry => entry.key === null || entry.role === nul
 
 export function activationTemplate(group, state, override = null, placement = null) {
     const rows = [...group.summaries, ...group.rows];
+    if (state.operation === 'optimize') {
+        ensure(!placement && !override && group.summaries.length === 1 && !group.rows.length,
+            'Optimize requires exactly one original summary.');
+        const { entry } = group.summaries[0];
+        ensure(entry.uid === state.previousSummary.uid && entry.content === state.previousSummary.content);
+        validateActivation(entry);
+        return { uid: entry.uid, entry };
+    }
     const normalizedPlacement = normalizePlacement(placement);
     const withPlacement = template => normalizedPlacement ? { ...template,
         entry: { ...template.entry, ...normalizedPlacement }, placement: normalizedPlacement } : template;
@@ -160,6 +168,7 @@ export async function createSummaryBatch(scope, group, state, content, template)
             status: 'pending', reason: 'Summary compaction · Validated', replacements: [],
         }))),
     };
+    if (state.operation === 'optimize') batch.optimize = true;
     if (expected.override)
         batch.activationOverride = { kind: 'activation-template', uid: expected.uid, confirmed: true };
     if (expected.placement) batch.placement = { ...expected.placement };
@@ -288,7 +297,10 @@ async function finishSummary(batch, expected, name, content, values, io) {
     const [item, ...sources] = batch.items;
     const uid = item.uid, entry = expected.entries[uid];
     if (item.status !== 'verified' && !(item.activated && entry.disable === false)) {
-        values = destinationValues(entry, values);
+        const destination = destinationValues(entry, values);
+        if (batch.optimize) ensure(canonical(destination) === canonical(values),
+            'Destination cannot preserve the original activation settings exactly.');
+        values = destination;
         for (const [field, value] of Object.entries(values))
             ensure(value !== null || canonical(entry[field]) === canonical(value),
                 'Unsupported null activation value. Inspect the created UID before retrying.');
@@ -324,7 +336,7 @@ async function finishSummary(batch, expected, name, content, values, io) {
     }
     await io.check(expected);
     batch.status = 'complete';
-    return { uid, items: batch.items };
+    return { uid, items: batch.items, expected };
 }
 
 const conflictList = state => (state.tieGroups || []).flatMap(tie => tie.conflicts.map(conflict =>
@@ -372,6 +384,7 @@ async function matchesPartial(item, entry, name, content, legacy) {
 }
 
 export async function summaryContinuation(batch, data, draft) {
+    ensure(!batch.optimize, 'Inspect the interrupted optimization in History before running Optimize again.');
     ensure(batch.kind === 'summary' && ['creating', 'created', 'activated', 'interrupted'].includes(batch.status));
     const allocate = batch.awaitingCreate === true && batch.summaryUid === null && Boolean(batch.baseline);
     const item = allocate ? null : batch.items[0], sources = allocate ? batch.items : batch.items.slice(1);
@@ -435,6 +448,7 @@ export async function summaryContinuation(batch, data, draft) {
 // A fresh copy never reuses or edits the interrupted destination. Rebuild the
 // approved operation from today's active evidence and verify every source.
 export async function replacementPlan(batch, data, draft) {
+    ensure(!batch.optimize, 'Inspect the interrupted optimization in History before running Optimize again.');
     const report = await inspectSummaryBatch(batch, data);
     ensure(report?.canKeep && !batch.undoStarted && batch.items[0].operation === 'create'
         && batch.items[0].status === 'writing' && timers.includes(batch.items[0].field),

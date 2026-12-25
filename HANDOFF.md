@@ -8,6 +8,8 @@
 - `workflow.js` owns scheduling, combined assessment, evidence-hash cache marks, the incremental decision store shared by manual and automatic passes (persisted in extension settings), complete-selection preflight, sequencing, recovery eligibility and chat locking.
 - `host.js` adapts SillyTavern events, fresh World Info reads, literal command arguments and browser-local history.
 - `review.js`, `index.js` and `style.css` provide settings, the modal task, automatic notifications and the review workflow.
+- `optimize.js` isolates single-summary evidence, binds validated results to the current tokenizer in memory and preflights the selected UIDs under the book lock. Each verified replacement has a separate journal record. Interrupted optimizations require explicit History resolution. Never use regular summary continuation for an optimization.
+- `test/optimize.test.mjs` covers exact counts, selection, blocked drafts, partial completion and independent undo. The mocked dialog test also exercises Optimize.
 - `summary.js` classifies summary evidence, validates standard `npc_update` content and coverage, and runs generation plus independent validation.
 - `profile-connection.js` adapts the selected SillyTavern Connection Profile without reading credentials or switching the global profile.
 - `summary-workflow.js` owns activation templates, verified copy-on-write batches, failure-safe recovery and unresolved-batch write protection.
@@ -19,6 +21,8 @@
 ## Reference checks
 
 Reviewed grmp/charSaver and the matching local checkout at 03c2151, the NPC Tracker in the 3.2 Ensemble v2 preset and the existing Director Decision integration. charSaver awaits creation and updates inside MESSAGE_RECEIVED. Its internal queue is private. The host command schedules a debounced save. Recheck these assumptions on host or importer upgrades.
+
+The Optimize adapter targets SillyTavern `public/scripts/tokenizers.js` at 72aa6b3e6c7c9c503829b7975a3e62d5c1507d70. It uses getFriendlyTokenizerName, getTextTokens and decodeTextTokens. These host calls can synchronously contact the host tokenizer service. Recheck encoding and decoding on host changes. Tests mock tokenization and model responses.
 
 Read-only host review also covered SillyTavern `public/scripts/extensions/shared.js` and `public/scripts/world-info.js` at 72aa6b3e6c7c9c503829b7975a3e62d5c1507d70: `ConnectionManagerRequestService.sendRequest`, `createentry` and `setentryfield`. The extension dynamically imports the shared service and fails closed when it is unavailable. No live profile request or production lorebook write was performed.
 

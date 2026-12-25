@@ -1,0 +1,231 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analyze, summaryComment } from '../analysis.js';
+import { exactTokenizer } from '../host.js';
+import { optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
+import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
+import { renderOptimizations } from '../review.js';
+
+const block = (name, minute = 1) => '<npc_update name="' + name + '" timestamp="2025-01-01T10:0' + minute + '">\n'
+    + '- Goals= Find shelter. Find shelter.\n- Relationships=\n  - Kai= trust=low\n</npc_update>';
+const summary = (uid, name) => ({ uid, disable: false, key: ['Z', 'B', 'Z'], role: 1,
+    comment: summaryComment(name), content: block(name) });
+const fixture = () => ({ entries: {
+    1: summary(1, 'Mira'), 2: summary(2, 'Theo'),
+    3: { ...summary(3, 'Mira'), disable: true },
+    4: { ...summary(4, 'Mira'), comment: 'Update Mira', content: block('Mira', 2) },
+    5: { uid: 5, disable: false, comment: 'Cast', content: '<npc name="Mira">Profile</npc>' },
+} });
+const noop = () => {};
+const limit = 10000;
+const counter = { check: noop, count: text => text.includes('shelter. Find') ? 1000 : 850 };
+async function assess(data, options = {}) {
+    const rows = optimizationRows(analyze(data, 0), limit);
+    const calls = [];
+    const result = await assessOptimizations(rows, options.counter || counter, {}, new AbortController().signal,
+        noop, noop, async (_, messages) => {
+            const { state, task } = JSON.parse(messages[1].content);
+            calls.push({ state, task });
+            if (options.timeout) throw Error('Timed out');
+            if (task === 'validate_summary') return JSON.stringify(options.validation || { valid: true, issues: [] });
+            const draft = { content: state.previousSummary.content.replace(' Find shelter.', ''),
+                warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+            options.edit?.(draft);
+            return JSON.stringify(draft);
+        });
+    return { result, calls };
+}
+
+test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
+    const api = { ENCODE_TOKENIZERS: [3], tokenizers: { LLAMA: 3, NONE: 0 },
+        getFriendlyTokenizerName: () => ({ tokenizerId: 3, tokenizerKey: 'llama', tokenizerName: 'Llama' }),
+        getTextTokens: () => [2, 1], decodeTextTokens: () => ({ text: 'sample' }) };
+    const exact = exactTokenizer(api);
+    assert.equal(exact.count('sample'), 2);
+    assert.throws(() => exact.count('changed'));
+    api.getTextTokens = () => [];
+    assert.throws(() => exact.count('sample'));
+    api.getFriendlyTokenizerName = () => ({ tokenizerId: 0, tokenizerKey: 'none', tokenizerName: 'Estimate' });
+    assert.throws(() => exact.check());
+    assert.throws(() => exactTokenizer(api));
+    assert.equal(savings(1000, 850).eligible, true);
+    assert.equal(savings(1000, 851).eligible, false);
+    assert.equal(savings(100000, 85001).eligible, false);
+    assert.throws(() => savings(0, 0));
+});
+
+test('each active summary alone is sent, including one without updates, with no second call below threshold', async () => {
+    const { result, calls } = await assess(fixture());
+    assert.deepEqual(result.map(r => r.uid), [1, 2]);
+    assert.ok(result.every(row => row.validated));
+    assert.equal(calls.length, 4);
+    for (const { state } of calls) {
+        assert.deepEqual(state.updates, []);
+        assert.equal(state.previousSummary.content, block(state.npc));
+        assert.deepEqual(state.coverageIds, ['summary:' + state.previousSummary.uid]);
+    }
+    const below = await assess(fixture(), { counter: { ...counter, count: () => 100 } });
+    assert.equal(below.calls.length, 2);
+    assert.ok(below.result.every(row => !row.validated && row.reason === 'Below 15%'));
+});
+
+test('ambiguous and malformed summaries stay visible and blocked', async () => {
+    const data = fixture();
+    data.entries[6] = summary(6, 'Mira');
+    let run = await assess(data);
+    assert.equal(run.result.filter(r => r.name === 'Mira' && r.reason).length, 2);
+    data.entries[6].content = 'malformed';
+    run = await assess(data);
+    assert.equal(run.calls.length, 0);
+    assert.equal(run.result.length, 3);
+});
+
+test('no repair, warning bypass, unsupported coverage, section or property loss', async () => {
+    for (const edit of [
+        draft => draft.warnings.push(draft.coverage[0].id + ' uncertain'),
+        draft => draft.coverage.pop(),
+        draft => Object.assign(draft.coverage[0], { disposition: 'superseded', reason: 'shorter' }),
+        draft => draft.content = draft.content.replace('Goals', 'History'),
+        draft => draft.content = draft.content.replace('trust', 'role'),
+        draft => draft.content = draft.content.replace('10:01', '10:02'),
+    ]) {
+        const { result, calls } = await assess(fixture(), { edit });
+        assert.ok(result.every(r => r.reason && !r.validated));
+        assert.equal(calls.length, 2);
+    }
+    for (const options of [{ timeout: true }, { validation: { valid: false, issues: ['Lost condition'] } },
+        { validation: { valid: true, issues: ['Unsupported claim'] } }]) {
+        assert.ok((await assess(fixture(), options)).result.every(r => r.reason && !r.validated));
+    }
+});
+
+function setup(data, selected) {
+    const stored = structuredClone(data);
+    const io = { guard: noop, persist: noop, check: expected => assert.deepEqual(expected, stored),
+        verify: expected => assert.deepEqual(expected, stored),
+        async create(before, allocated) {
+            const uid = Object.keys(stored.entries).length + 1;
+            await allocated(uid);
+            stored.entries[uid] = { uid, disable: false, comment: '', content: '', key: [], role: 0 };
+            return { uid, data: structuredClone(stored) };
+        },
+        async set(uid, field, value) {
+            stored.entries[uid][field] = ['key','role','disable'].includes(field) ? JSON.parse(value) : value;
+        } };
+    const args = { selected, scope: { book: 'Synthetic' }, data, log: { history: [] }, counter, limit,
+        writer: () => io, guard: noop };
+    return { args, stored, io };
+}
+
+test('two verified copies preserve keys, placement, updates, profiles and allow independent undo', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored, io } = setup(data, result);
+    await applyOptimizations(args);
+    assert.equal(args.log.history.length, 2);
+    for (const uid of [3, 4, 5]) assert.deepEqual(stored.entries[uid], data.entries[uid]);
+    for (const uid of [1, 2]) {
+        assert.equal(stored.entries[uid].disable, true);
+        assert.deepEqual(stored.entries[uid + 5], { ...data.entries[uid], uid: uid + 5, content: result[uid - 1].content });
+    }
+    const batch = args.log.history[0], items = await restorableSummary(batch, stored, args.log.history);
+    await undoSummary({ batch, items, data: stored, io });
+    assert.equal(stored.entries[1].disable, false);
+    assert.equal(stored.entries[6].disable, true);
+    assert.equal(stored.entries[7].disable, false);
+});
+
+test('changed or forged selection fails before allocating the first replacement', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args } = setup(data, result);
+    await assert.rejects(applyOptimizations({ ...args, selected: [{ ...result[0] }] }), /Unverified/);
+    data.entries[2].key.reverse();
+    data.entries[2].role = 2;
+    await assert.rejects(applyOptimizations(args), /changed/);
+    assert.equal(args.log.history.length, 0);
+});
+
+test('interruption leaves the original active, blocks later UIDs and requires History', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored, io } = setup(data, result);
+    const set = io.set;
+    io.set = async (uid, field, value) => {
+        if (field === 'disable' && value === 'false') throw Error('Interrupted');
+        await set(uid, field, value);
+    };
+    await assert.rejects(applyOptimizations(args), /Interrupted/);
+    assert.equal(stored.entries[1].disable, false);
+    assert.equal(stored.entries[6].disable, true);
+    assert.equal(stored.entries[7], undefined);
+    assert.equal(unresolvedSummaryBatches(args.log.history, 'Synthetic', stored).length, 1);
+});
+
+test('only selected verified UIDs are submitted and totals follow selection', async () => {
+    const nodes = [], createElement = tag => {
+        const node = { tag, append: noop };
+        nodes.push(node);
+        return node;
+    };
+    globalThis.document = { createElement };
+    const { result } = await assess(fixture());
+    const label = {};
+    let choice;
+    renderOptimizations({ main: createElement('main'), footer: createElement('footer'), label, writable: true,
+        rows: [...result, { uid: 9, reason: 'Blocked' }], tokenizer: 'Synthetic', choose: value => choice = value });
+    const boxes = nodes.filter(node => node.tag === 'input');
+    assert.equal(boxes[2].disabled, true);
+    boxes[0].checked = false;
+    boxes[0].onchange();
+    assert.match(label.textContent, /1 selected · 150 tokens/);
+    nodes.find(node => node.textContent === 'Apply selected').onclick();
+    assert.deepEqual(choice.selected, [result[1]]);
+    delete globalThis.document;
+});
+
+test('stop between replacements keeps the first verified operation and does not allocate the second', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored } = setup(data, result);
+    args.guard = () => {
+        if (args.log.history[0]?.status === 'complete') throw Error('Stop');
+    };
+    await assert.rejects(applyOptimizations(args), /Stop/);
+    assert.deepEqual(args.log.history.map(b => b.status), ['complete']);
+    assert.equal(stored.entries[6].disable, false);
+    assert.deepEqual(stored.entries[2], data.entries[2]);
+    assert.equal(stored.entries[7], undefined);
+});
+
+test('host mismatch or changed counts invalidate the entire approval before writing', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored } = setup(data, result);
+    stored.entries[4].content = block('Mira', 3);
+    await assert.rejects(applyOptimizations(args));
+    assert.equal(args.log.history.length, 0);
+    const changing = { ...counter };
+    const run = await assess(data, { counter: changing });
+    const retry = setup(data, run.result);
+    changing.count = () => 1;
+    await assert.rejects(applyOptimizations({ ...retry.args, counter: changing }), /counts changed/);
+    assert.equal(retry.args.log.history.length, 0);
+});
+
+test('unsupported activation templates never reach the model', async () => {
+    const data = fixture();
+    data.entries[1].characterFilter = { names: ['Mira'] };
+    data.entries[2].key = [null];
+    const { result, calls } = await assess(data);
+    assert.equal(calls.length, 0);
+    assert.ok(result.every(row => row.reason));
+});
+
+test('loss of coordination between generation and validation stops the entire assessment', async () => {
+    const rows = optimizationRows(analyze(fixture(), 0), limit);
+    let checks = 0, requests = 0;
+    await assert.rejects(assessOptimizations(rows, counter, {}, new AbortController().signal, () => {
+        if (++checks === 2) throw Error('Host changed');
+    }, noop, async () => {
+        requests++;
+        return JSON.stringify({ content: rows[0].original.replace(' Find shelter.', ''), warnings: [],
+            coverage: [{ id: 'summary:1', disposition: 'preserved', reason: '' }] });
+    }), /Host changed/);
+    assert.equal(requests, 1);
+});

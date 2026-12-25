@@ -1,14 +1,15 @@
 import { isGenerating } from '../../../../script.js';
 import { analyze, canonical, estimate, hash, invalidScopes } from './analysis.js';
 import { connection, assess } from './decision.js';
-import { exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
+import { exactTokenizer, exportHistory, fresh, hostIO, invalidateEdited, journal, observe, target } from './host.js';
 import { requestProfile, summaryTestTokens, supportedProfiles } from './profile-connection.js';
 import { describePlacement, migrateUpdateEntries, migrationPlan, normalizePlacement, positionNames, roleNames } from './placement.js';
 import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, winnerText } from './summary.js';
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
 
-import { button, el, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
+import { applyOptimizations, assessOptimizations, optimizationRows } from './optimize.js';
+import { button, el, renderOptimizations, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -528,7 +529,7 @@ function start() {
         reasoningDetails, reasoningText, initialNotice = '' }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
-        let summaryMode = Boolean(initialNotice);
+        let summaryMode = Boolean(initialNotice), optimization = null;
         let notice = initialNotice, proposal = null, pendingDraft = null, reasoningLogs = [];
         const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair', revise: 'Revise' };
         const resetActivity = () => {
@@ -591,7 +592,7 @@ function start() {
         function step(current) {
             steps.replaceChildren();
             if (historyMode) return;
-            if (summaryMode) current = proposal ? 2 : 1;
+            if (summaryMode) current = proposal || optimization ? 2 : 1;
             if (current === 3) {
                 el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
                 return;
@@ -676,7 +677,9 @@ function start() {
                 button(footer, 'Review', () => choose('review'));
                 return;
             }
-            if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
+            if (optimization) renderOptimizations({ main, footer, label, rows: optimization.rows,
+                tokenizer: optimization.counter.name, writable: summaryWritable, choose });
+            else if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
                 state: proposal.state, result: proposal.result, template: proposal.template, choose });
             else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
@@ -812,16 +815,79 @@ function start() {
             proposal = { group, state, result, template: context.template, rawOverrides: context.rawOverrides };
             notice = 'Summary validated. Review the diff before applying.';
         }
-        function summaryWriter(journalLog, creating) {
+        function summaryWriter(journalLog, creating, onWrite = null) {
             task.writing = true;
             task.creating = creating;
             const io = hostIO({ context, scope, guard: task.guard, persist: journalLog.persist,
                 verifyTimeout: settings.verifyTimeout,
                 expect: expected => { task.expected = canonical(expected); },
                 created: stored => { task.creating = false; task.expected = canonical(stored); },
-                progress: uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; } });
+                progress: onWrite ?? (uid => { label.textContent = 'Verifying UID ' + uid; progress.value++; }) });
             io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
             return io;
+        }
+        async function runOptimize() {
+            ensure(summaryConfigured() && !blockedReason, 'Optimize unavailable. Check connection and History.');
+            await task.check();
+            const limit = settings.summaryInputLimit;
+            const rows = optimizationRows(analyze(task.data, settings.recent), limit);
+            const candidates = rows.filter(row => !row.reason);
+            if (!candidates.length) {
+                optimization = { rows, counter: { name: 'unavailable' } };
+                return;
+            }
+            let counter;
+            try { counter = exactTokenizer(await import('../../../tokenizers.js')); }
+            catch {
+                optimization = { counter: { name: 'unavailable' }, rows: rows.map(row => ({ ...row,
+                    reason: row.reason || 'Select a SillyTavern tokenizer supporting exact encoding and decoding.' })) };
+                return;
+            }
+            const profile = availableProfiles.find(p => p.id === settings.summaryProfile);
+            if (!confirm(scopeLabel(scope) + '\nOptimize ' + candidates.length + ' of ' + rows.length
+                + ' active summaries with ' + profile.name + '? Up to ' + candidates.length * 2
+                + ' paid model requests. Only each individual summary is sent. Tokenizer: ' + counter.name
+                + '. No changes until you confirm the selection.')) return;
+            const config = { service: await getProfileService(), profileId: profile.id,
+                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false };
+            progress.hidden = false;
+            progress.max = candidates.length;
+            progress.value = 0;
+            const results = await assessOptimizations(rows, counter, config, signal, task.check, (row, stage) => {
+                if (stage === 'Counting') progress.value++;
+                label.textContent = 'Optimize ' + progress.value + '/' + progress.max + ' · ' + stage + ' · UID ' + row.uid;
+            }, requestProfile);
+            optimization = { rows: results, counter, limit };
+        }
+        async function saveOptimizations(selected) {
+            ensure(summaryWritable && log && navigator.locks && selected.length
+                && selected.every(row => optimization.rows.includes(row) && row.validated), 'Invalid selection.');
+            if (!confirm(scopeLabel(scope) + '\nCreate and activate the selected validated replacements, then disable'
+                + ' each corresponding original summary? Activation settings are copied unchanged.\nOriginal UIDs: '
+                + selected.map(row => row.uid).join(', ') + '\nEach completed replacement has its own Undo.'
+                + ' A failure stops subsequent writes. Confirm no other session is editing this book.')) return false;
+            progress.hidden = false;
+            progress.max = selected.length;
+            progress.value = 0;
+            await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
+                ensure(lock, 'Another tab is reconciling this book.');
+                await task.check();
+                const latest = journal(context());
+                ensure(canonical(latest.history) === canonical(log.history), 'History changed. Review again.');
+                let index = 0;
+                await applyOptimizations({ selected, scope, data: task.data, log: latest, counter: optimization.counter,
+                    limit: optimization.limit, guard: () => {
+                        task.guard();
+                        ensure(!task.stopAfterCurrent, 'Stopped. Check History for verified changes.');
+                    }, writer: () => {
+                        progress.value = index++;
+                        return summaryWriter(latest, true, uid => {
+                            label.textContent = 'Applying ' + index + '/' + selected.length + ' · Verifying UID ' + uid;
+                        });
+                    } });
+            });
+            notify('Optimization complete · ' + selected.length + ' summaries');
+            return true;
         }
         async function continueSave(batch) {
             const plan = reports.get(batch)?.plan;
@@ -960,6 +1026,12 @@ function start() {
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
+                if (choice === 'optimize') { await runOptimize(); continue; }
+                if (choice === 'discardOptimizations') { optimization = null; continue; }
+                if (choice?.type === 'applyOptimizations') {
+                    if (await saveOptimizations(choice.selected)) return;
+                    continue;
+                }
                 if (choice?.type === 'mode') { summaryMode = choice.summaryMode; continue; }
                 if (choice?.type === 'resumeSummary') {
                     const result = await continueSave(choice.batch);
