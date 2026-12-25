@@ -31,8 +31,8 @@
 #npc-reconcile-panel .nr-overview { background:#78e3ca0c; border:1px solid #78e3ca55; border-radius:10px; padding:12px; }
 #npc-reconcile-panel strong { display:block; font-size:1.15em; color:var(--mint); }
 #npc-reconcile-panel .nr-field { display:flex; align-items:center; gap:8px; margin:8px 0; }
-#npc-reconcile-panel .nr-field span { flex:1; }
-#npc-reconcile-panel .nr-field input:not([type=checkbox]) { width:56%; min-width:0; }
+#npc-reconcile-panel .nr-field span { flex:1 1 40%; min-width:0; overflow-wrap:normal; }
+#npc-reconcile-panel .nr-field :is(input:not([type=checkbox]),select) { width:56%; min-width:0; flex:0 1 56%; }
 #npc-reconcile-panel :is(input.text_pole,select) { color:var(--ink); background:var(--well); border:1px solid var(--line); border-radius:7px; padding:6px; }
 #npc-reconcile-panel select { width:100%; }
 #npc-reconcile-panel option { color:var(--ink); background:#141a27; }
