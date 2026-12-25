@@ -114,11 +114,39 @@ test('non-depth and non-Outlet migration does not require irrelevant fields', ()
     assert.ok(plan.changes.every(change => !['role', 'outletName'].includes(change.field)));
 });
 
-test('migration fails before writes for nonnumeric fields or ambiguous UIDs', async () => {
+test('missing numeric fields use host defaults and can be migrated', async () => {
+    const data = { entries: { 1: update(1, 'Update for Lena') } };
+    for (const field of ['order', 'depth', 'position', 'role']) delete data.entries[1][field];
+    const io = fakeIO(data);
+    const result = await migrateUpdateEntries({ data, placement: atDepth, io });
+    assert.deepEqual(result, { entryCount: 1, changedEntries: 1, changedFields: 4 });
+    assert.equal(io.stored.entries[1].order, 42);
+    assert.equal(io.stored.entries[1].depth, 7);
+    assert.equal(io.stored.entries[1].position, 4);
+    assert.equal(io.stored.entries[1].role, 2);
+});
+
+test('null System roles stay untouched while missing roles are initialized', async () => {
+    const data = { entries: {
+        1: update(1, 'Update for Lena', { role: null }),
+        2: update(2, 'Update Lena #2'),
+    } };
+    delete data.entries[2].role;
+    const io = fakeIO(data);
+    const result = await migrateUpdateEntries({ data,
+        placement: { order: 100, depth: 4, position: 4, role: 0 }, io });
+    assert.deepEqual(result, { entryCount: 2, changedEntries: 2, changedFields: 3 });
+    assert.equal(io.stored.entries[1].role, null);
+    assert.equal(io.stored.entries[2].role, 0);
+    assert.equal(io.calls.filter(call => call[0] === 'set' && call[2] === 'role').length, 1);
+    assert.equal(io.calls.some(call => call[0] === 'set' && call[1] === 1 && call[2] === 'role'), false);
+});
+
+test('migration fails before writes for invalid field types or ambiguous UIDs', async () => {
     for (const mutate of [
-        data => { delete data.entries[2].depth; },
         data => { data.entries[2].order = '100'; },
-        data => { delete data.entries[2].role; },
+        data => { data.entries[2].role = '0'; },
+        data => { data.entries[2].role = null; },
         data => { data.entries[2].uid = 99; },
     ]) {
         const data = fixture();

@@ -65,6 +65,8 @@ export function updateEntryName(entry) {
     return null;
 }
 
+const placementDefaults = Object.freeze({ order: 100, depth: 4, position: 0, role: 0, outletName: '' });
+
 export function migrationPlan(data, placement) {
     const normalized = normalizePlacement(placement);
     if (!normalized) throw Error('Entry placement is required for migration.');
@@ -77,14 +79,21 @@ export function migrationPlan(data, placement) {
             throw Error('Update entry UID ' + id + ' is ambiguous. Inspect it before migration.');
         uids.add(entry.uid);
         for (const field of fields) {
-            const current = entry[field];
+            let current = entry[field];
+            if (field === 'role' && current === null) {
+                if (normalized.role === 0) continue;
+                throw Error('Update entry UID ' + entry.uid
+                    + ' has a null role; only the System default can be migrated without manual normalization.');
+            }
+            const missing = current === undefined;
+            if (missing) current = placementDefaults[field];
             if (field === 'outletName' ? current != null && typeof current !== 'string'
                 : typeof current !== 'number' || !Number.isFinite(current)) {
                 throw Error('Update entry UID ' + entry.uid + ' needs '
                     + (field === 'outletName' ? 'a string outletName' : 'a numeric ' + field)
                     + ' before migration. Normalize it in World Info first.');
             }
-            if (current !== normalized[field]) changes.push({ uid: entry.uid, field, value: normalized[field] });
+            if (missing || current !== normalized[field]) changes.push({ uid: entry.uid, field, value: normalized[field] });
         }
     }
     return { placement: normalized, changes, entryCount: uids.size };
