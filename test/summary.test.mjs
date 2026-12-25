@@ -6,7 +6,7 @@ import { hostIO, invalidateEdited } from '../host.js';
 import { requestProfile, supportedProfiles } from '../profile-connection.js';
 import { generateSummary, retrySummary, generationMessages, parseSummaryProposal, summaryEvidence, validateSummaryContent,
     validationMessages } from '../summary.js';
-import { activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
+import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, encodeLiteral, encodeValue,
     inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryScanProblem, undoSummary, unresolvedSummaryBatches, validateActivation } from '../summary-workflow.js';
 
 const relationships = (trust = 'high') => '- Relationships=\n  - Marcus= role=partner; trust=' + trust;
@@ -600,7 +600,7 @@ const parseArray = value => {
     } catch {}
     return value.split(',').map(item => item.trim()).filter(Boolean);
 };
-function fakeIO(data) {
+function fakeIO(data, createdDefaults = {}) {
     const stored = structuredClone(data), calls = [];
     const io = {
         stored, calls, failWhen: null,
@@ -611,7 +611,7 @@ function fakeIO(data) {
         beforeDispatch() {}, guard() {}, persist() {},
         async create(before, allocated) {
             const uid = Math.max(0, ...Object.keys(stored.entries).map(Number)) + 1;
-            stored.entries[uid] = { uid, content: '', disable: false, key: [], comment: '' };
+            stored.entries[uid] = { uid, content: '', disable: false, key: [], comment: '', ...createdDefaults };
             calls.push(['create', uid]);
             await allocated?.(uid);
             return { uid, data: structuredClone(stored) };
@@ -637,6 +637,43 @@ async function preparation(data) {
     const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, content, template);
     return { state: built.state, template, content, batch };
 }
+
+test('configured placement overrides only order and depth for new summaries and is journaled', async () => {
+    const data = fixture();
+    data.entries[1].order = 10;
+    data.entries[1].depth = 2;
+    data.entries[2].order = 20;
+    data.entries[2].depth = 3;
+    const g = group(data), built = summaryEvidence(g), placement = { order: 42, depth: 7 };
+    const template = activationTemplate(g, built.state, null, placement);
+    assert.equal(template.entry.order, 42);
+    assert.equal(template.entry.depth, 7);
+    assert.deepEqual(template.placement, placement);
+    assert.deepEqual(activationConflictFields(g, placement), []);
+    assert.equal(data.entries[1].order, 10);
+    assert.equal(data.entries[2].order, 20);
+    const content = block(built.state.output.timestamp, relationships('high') + '\n- Beliefs= Preserved qualification');
+    const batch = await createSummaryBatch({ book: 'Book' }, g, built.state, content, template);
+    assert.deepEqual(batch.placement, placement);
+    const io = fakeIO(data, { order: 100, depth: 4 });
+    const { uid } = await applySummary({ batch, name: 'Lena', state: built.state,
+        content, template, data, io });
+    assert.equal(io.stored.entries[uid].order, 42);
+    assert.equal(io.stored.entries[uid].depth, 7);
+    assert.equal(io.stored.entries[1].order, 10);
+    assert.equal(io.stored.entries[1].depth, 2);
+    assert.equal(io.stored.entries[2].order, 20);
+    assert.equal(io.stored.entries[2].depth, 3);
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'order' && call[3] === '42'));
+    assert.ok(io.calls.some(call => call[0] === 'set' && call[1] === uid && call[2] === 'depth' && call[3] === '7'));
+    batch.status = 'interrupted';
+    const continuation = await summaryContinuation(batch, io.stored, content);
+    assert.equal(continuation.values.order, 42);
+    assert.equal(continuation.values.depth, 7);
+    data.entries[2].probability = 80;
+    assert.deepEqual(activationConflictFields(g, placement), ['probability']);
+    assert.throws(() => activationTemplate(g, built.state, null, placement), /Conflicting activation settings/);
+});
 
 test('copy-on-write creates and activates a summary before disabling sources and uses ordered undo', async () => {
     const data = fixture(), io = fakeIO(data), prepared = await preparation(data);

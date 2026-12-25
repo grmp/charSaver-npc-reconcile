@@ -46,7 +46,9 @@ const c = {
     SlashCommandParser:{commands:{setentryfield:{callback:async ({uid,field},value)=>{
         assert.ok(input.disabled && modal());
         writes.push([uid,field,value]);
-        data.entries[uid][field]=value==='true';
+        if (field === 'disable') data.entries[uid][field] = value === 'true';
+        else if (typeof data.entries[uid][field] === 'number') data.entries[uid][field] = Number(value);
+        else data.entries[uid][field] = value;
         await eventSource.emit('WORLDINFO_UPDATED','Example',data);
     }}}},
 };
@@ -107,6 +109,34 @@ test('full modal lifecycle, importer wait, assessment approval, apply, undo, cha
         await scan;
         assert.ok(!input.disabled && !modal());
         assert.equal(writes.length,2);
+    }
+    await eventSource.emit('GENERATION_ENDED');
+    for (const uid of [1, 2, 3]) {
+        data.entries[uid].comment = 'Update #' + uid + ' for Lena';
+        data.entries[uid].order = 100;
+        data.entries[uid].depth = 4;
+    }
+    const placementInput = label => body.tree.find(element => element.tag === 'span'
+        && element.textContent === label).parent.children.find(element => element.tag === 'input');
+    const order = placementInput('Lorebook order'), depth = placementInput('In-chat depth');
+    order.value = '42'; order.valueAsNumber = 42; order.onchange();
+    depth.value = '7'; depth.valueAsNumber = 7; depth.onchange();
+    const migration = find('Scan now').onclick();
+    await until(() => find('Migrate all update entries'));
+    find('Migrate all update entries').onclick();
+    await migration;
+    for (const uid of [1, 2, 3]) {
+        assert.equal(data.entries[uid].order, 42);
+        assert.equal(data.entries[uid].depth, 7);
+    }
+    assert.equal(data.entries[0].order, undefined);
+    assert.equal(data.entries[0].depth, undefined);
+    assert.equal(writes.filter(write => write[1] === 'order').length, 3);
+    assert.equal(writes.filter(write => write[1] === 'depth').length, 3);
+    for (const uid of [1, 2, 3]) {
+        data.entries[uid].comment = '';
+        delete data.entries[uid].order;
+        delete data.entries[uid].depth;
     }
     const settings = c.extensionSettings.npcReconcile, persisted = settings.assessedCache;
     assert.ok(persisted);

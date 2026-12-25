@@ -73,7 +73,7 @@ const c = {
             assert.equal(args.file, 'Example');
             assert.ok(input.disabled && modal());
             const uid = Math.max(0, ...Object.keys(data.entries).map(Number)) + 1;
-            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [] };
+            data.entries[uid] = { uid, content: '', comment: '', disable: false, key: [], order: 100, depth: 4 };
             writes.push(['create', uid]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
             return String(uid);
@@ -84,6 +84,7 @@ const c = {
             const target = data.entries[args.uid], decoded = String(value).replace(/\\([{}|])/g, '$1');
             if (args.field === 'disable') target.disable = decoded === 'true';
             else if (Array.isArray(target[args.field])) target[args.field] = parseArray(decoded);
+            else if (typeof target[args.field] === 'number') target[args.field] = Number(decoded);
             else target[args.field] = decoded;
             writes.push(['set', Number(args.uid), args.field, decoded]);
             await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
