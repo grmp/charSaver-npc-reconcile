@@ -128,6 +128,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             requestOptions.push(options);
             if (generationMode === 'optimize') {
                 const { state, task } = JSON.parse(messages[1].content);
+                if (task === 'validate_summary' && state.npc === 'Dara')
+                    return { content: JSON.stringify({ valid: false, issues: ['Check synthetic goal', 'Check synthetic trust'] }) };
                 if (task === 'validate_summary') return { content: JSON.stringify({ valid: true, issues: [] }) };
                 return { content: JSON.stringify({ content: state.previousSummary.content.replace(/(Stay safe\. )+/g, ''),
                     warnings: [], coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: '' })) }) };
@@ -519,6 +521,18 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(requests.length, 4);
     const boxes = modal().tree.filter(node => node.type === 'checkbox');
     assert.equal(boxes.length, 2);
+    assert.equal(boxes.filter(box => box.checked).length, 0);
+    assert.equal(boxes.filter(box => box.disabled).length, 1);
+    assert.ok(find('Independent validation failed. Check synthetic goal\nCheck synthetic trust'));
+    assert.equal(find('Apply selected').disabled, true);
+    const approve = find('Confirm manual review and select');
+    const originalConfirm = globalThis.confirm;
+    globalThis.confirm = () => false;
+    approve.onclick();
+    assert.equal(find('Apply selected').disabled, true);
+    globalThis.confirm = originalConfirm;
+    approve.onclick();
+    assert.match(confirmations.at(-1), /UID 20.*Dara/);
     assert.equal(boxes.filter(box => box.checked).length, 1);
     assert.ok(boxes.every(box => !box.disabled));
     assert.ok(find('Validated'));
@@ -529,6 +543,8 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(data.entries[21].disable, false);
     assert.equal(data.entries[21].comment, summaryComment('Dara'));
     assert.ok(confirmations.at(-1).includes('Original UIDs: 20'));
-    assert.doesNotMatch(storage.get(journalKey), /npc_update|Stay safe/);
+    assert.match(confirmations.at(-1), /without successful independent validation · UIDs: 20/);
+    assert.match(storage.get(journalKey), /Manually reviewed/);
+    assert.doesNotMatch(storage.get(journalKey), /npc_update|Stay safe|Check synthetic/);
     delete globalThis.__summaryService;
 });

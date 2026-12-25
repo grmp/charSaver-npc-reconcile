@@ -8,7 +8,7 @@ import { generateSummary, retrySummary, summaryEvidence, summaryRequestLimit, wi
 import { activationConflictFields, activationTemplate, activationValues, applySummary, createSummaryBatch, inspectSummaryBatch, replacementPlan, resumeSummary, summaryContinuation, restorableSummary, resolveSummaryBatch, summaryGroup, summaryScanProblem, undoSummary, unresolvedSummaryBatches } from './summary-workflow.js';
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
 
-import { applyOptimizations, assessOptimizations, optimizationRows } from './optimize.js';
+import { applyOptimizations, assessOptimizations, manuallyReviewed, optimizationRows } from './optimize.js';
 import { button, el, renderOptimizations, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
@@ -861,10 +861,13 @@ function start() {
         }
         async function saveOptimizations(selected) {
             ensure(summaryWritable && log && navigator.locks && selected.length
-                && selected.every(row => optimization.rows.includes(row) && row.validated), 'Invalid selection.');
-            if (!confirm(scopeLabel(scope) + '\nCreate and activate the selected validated replacements, then disable'
+                && selected.every(row => optimization.rows.includes(row) && (row.validated || manuallyReviewed(row))), 'Invalid selection.');
+            const manual = selected.filter(manuallyReviewed).map(row => row.uid);
+            if (!confirm(scopeLabel(scope) + '\nCreate and activate the selected replacements, then disable'
                 + ' each corresponding original summary? Activation settings are copied unchanged.\nOriginal UIDs: '
-                + selected.map(row => row.uid).join(', ') + '\nEach completed replacement has its own Undo.'
+                + selected.map(row => row.uid).join(', ')
+                + (manual.length ? '\nManually reviewed without successful independent validation · UIDs: ' + manual.join(', ') : '')
+                + '\nEach completed replacement has its own Undo.'
                 + ' A failure stops subsequent writes. Confirm no other session is editing this book.')) return false;
             progress.hidden = false;
             progress.max = selected.length;

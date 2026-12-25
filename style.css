@@ -187,3 +187,4 @@
 #npc-reconcile-task .nr-optimize label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 #npc-reconcile-task .nr-optimize label span { margin-inline-start:auto; font-variant-numeric:tabular-nums; }
 #npc-reconcile-task .nr-optimize summary { cursor:pointer; padding-top:6px; }
+#npc-reconcile-task .nr-optimize .nr-reason { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--amber); }

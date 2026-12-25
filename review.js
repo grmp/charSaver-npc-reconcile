@@ -3,6 +3,7 @@ import { scoreFailures } from './decision.js';
 import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
+import { confirmManualReview, manuallyReviewed } from './optimize.js';
 import { describePlacement } from './placement.js';
 
 export function el(parent, tag, text = '', cls = '') {
@@ -738,9 +739,9 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
         const box = el(line, 'input');
         box.type = 'checkbox';
         box.checked = picked.has(row);
-        box.disabled = !row.validated || !writable;
+        box.disabled = !writable || !(row.validated || manuallyReviewed(row));
         box.onchange = () => {
-            if (box.checked && row.validated) picked.add(row);
+            if (box.checked && (row.validated || manuallyReviewed(row))) picked.add(row);
             else picked.delete(row);
             refresh();
         };
@@ -750,12 +751,26 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
         el(card, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
         if (row.content) {
             const panel = el(card, 'details');
-            el(panel, 'summary', 'Compare versions');
+            el(panel, 'summary', row.reviewRequired ? 'Compare versions for manual review' : 'Compare versions');
             const pair = el(panel, 'div', '', 'nr-pair nr-summary-diff');
             for (const [heading, text] of [['Original', row.original], ['Proposed', row.content]]) {
                 const column = el(pair, 'div');
                 el(column, 'small', heading);
                 el(column, 'pre', text);
+            }
+            if (row.reviewRequired && writable) {
+                const approved = () => {
+                    review.hidden = true;
+                    box.disabled = false;
+                    el(panel, 'p', 'Manually reviewed. Independent validation did not pass.', 'nr-help');
+                };
+                const review = button(panel, 'Confirm manual review and select', () => {
+                    if (!confirmManualReview(row, message => confirm(message))) return;
+                    approved();
+                    box.checked = true;
+                    box.onchange();
+                });
+                if (manuallyReviewed(row)) approved();
             }
         }
     }

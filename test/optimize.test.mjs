@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze, summaryComment } from '../analysis.js';
 import { exactTokenizer } from '../host.js';
-import { optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
+import { confirmManualReview, optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
 import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
 import { renderOptimizations } from '../review.js';
 import { generationMessages, validationMessages } from '../summary.js';
@@ -28,6 +28,7 @@ async function assess(data, options = {}) {
             const { state, task } = JSON.parse(messages[1].content);
             calls.push({ state, task });
             if (options.timeout) throw Error('Timed out');
+            if (task === 'validate_summary' && options.validationError) throw options.validationError;
             if (task === 'validate_summary') return JSON.stringify(options.validation || { valid: true, issues: [] });
             const draft = { content: state.previousSummary.content.replace(' Find shelter.', ''),
                 warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
@@ -283,4 +284,31 @@ test('manual selection applies validated drafts below 15%, at equal cost and at 
         assert.equal(stored.entries[6].content, result[0].content);
         assert.deepEqual(stored.entries[2], data.entries[2]);
     }
+});
+
+test('manual review binds the exact failed draft and keeps local safeguards mandatory', async () => {
+    const data = fixture();
+    const { result } = await assess(data, { validationError: Error('Summary request timed out') });
+    const [item, other] = result;
+    assert.match(item.reason, /unavailable.*timed out/);
+    const { args, stored } = setup(data, [item]);
+    await assert.rejects(applyOptimizations(args), /Unverified/);
+    assert.throws(() => confirmManualReview({ ...item }, () => true));
+    assert.equal(confirmManualReview(item, () => false), false);
+    await assert.rejects(applyOptimizations(args), /Unverified/);
+    assert.equal(confirmManualReview(item, () => true), true);
+    await assert.rejects(applyOptimizations({ ...args, selected: [item, other] }), /Unverified/);
+    assert.equal(args.log.history.length, 0);
+    await applyOptimizations(args);
+    assert.equal(stored.entries[1].disable, true);
+    assert.equal(stored.entries[2].disable, false);
+    const blocked = await assess(data, { edit: draft => draft.coverage.pop() });
+    assert.throws(() => confirmManualReview(blocked.result[0], () => true));
+});
+
+test('missing validator diagnostics and malformed responses have distinct explanations', async () => {
+    const rejected = await assess(fixture(), { validation: { valid: false, issues: [] } });
+    assert.match(rejected.result[0].reason, /without giving a reason/);
+    const malformed = await assess(fixture(), { validation: { valid: true } });
+    assert.match(malformed.result[0].reason, /unavailable.*invalid structure/);
 });

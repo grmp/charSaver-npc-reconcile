@@ -39,7 +39,31 @@ export function optimizationRows(scan, limit) {
 }
 
 // Approval belongs to these immutable results and this tokenizer for this dialog only.
-const verified = new WeakMap();
+const checked = new WeakMap();
+const manualApprovals = new WeakSet();
+
+export function confirmManualReview(item, ask) {
+    ensure(checked.has(item) && item.reviewRequired, 'Manual review unavailable.');
+    if (!ask('UID ' + item.uid + ' · ' + item.name + '\n' + item.reason
+        + '\n\nIndependent validation did not pass. This replacement could lose information.'
+        + ' Have you compared both versions and verified that all details are preserved?'
+        + ' Confirm to select this draft for final approval.')) return false;
+    manualApprovals.add(item);
+    return true;
+}
+
+export const manuallyReviewed = item => manualApprovals.has(item);
+
+function validationReason(error) {
+    if (error?.code === 'SUMMARY_VALIDATION_FAILED') {
+        const issues = error.issues.map(issue => issue.trim()).filter(Boolean);
+        return 'Independent validation failed. ' + (issues.length
+            ? issues.join('\n') : 'The validator rejected the draft without giving a reason.');
+    }
+    // requestProfile strips provider payloads. Keep diagnostics in the dialog only.
+    return 'Independent validation unavailable. ' + (error?.message || 'No diagnostic was returned.');
+}
+
 export async function assessOptimizations(rows, counter, config, signal, check, progress, request) {
     const results = [];
     async function checkContext() {
@@ -77,16 +101,22 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         try {
             await validateOptimization(row.state, proposal, config, signal, request);
             const approved = Object.freeze({ ...item, validated: true });
-            verified.set(approved, counter);
+            checked.set(approved, counter);
             results.push(approved);
-        } catch { results.push({ ...item, reason: 'Independent validation failed or unavailable' }); }
+        } catch (error) {
+            signal.throwIfAborted();
+            if (error?.name === 'AbortError') throw error;
+            const pending = Object.freeze({ ...item, reviewRequired: true, reason: validationReason(error) });
+            checked.set(pending, counter);
+            results.push(pending);
+        }
         await checkContext();
     }
     return results;
 }
 
 function preflight(scan, item, counter, limit) {
-    ensure(verified.get(item) === counter && item.validated, 'Unverified optimization.');
+    ensure(checked.get(item) === counter && (item.validated || manuallyReviewed(item)), 'Unverified optimization.');
     const problem = summaryScanProblem(scan, item.name);
     ensure(!problem, problem);
     const group = scan.groups.find(g => g.name === item.name);
@@ -100,7 +130,7 @@ function preflight(scan, item, counter, limit) {
 // Called inside the book lock after confirmation. Every completed replacement has its own Undo.
 export async function applyOptimizations({ selected, scope, data, log, counter, limit, writer, guard }) {
     ensure(selected.length && new Set(selected.map(item => item.uid)).size === selected.length,
-        'Select unique validated summaries.');
+        'Select unique approved summaries.');
     ensure(!unresolvedSummaryBatches(log.history, scope.book, data).length, 'Resolve pending history first.');
     const scan = analyze(data, 0);
     for (const item of selected) preflight(scan, item, counter, limit);
@@ -113,6 +143,7 @@ export async function applyOptimizations({ selected, scope, data, log, counter, 
         io.beforeDispatch = () => { guard(); counter.check(); beforeDispatch?.(); };
         await io.check(expected, 'createentry');
         const batch = await createSummaryBatch(scope, source, state, item.content, template);
+        if (manuallyReviewed(item)) batch.items[0].reason = 'Optimize · Manually reviewed after unsuccessful validation';
         io.beforeDispatch();
         log.history.push(batch);
         const applied = await applySummary({ batch, name: item.name, state, content: item.content,
