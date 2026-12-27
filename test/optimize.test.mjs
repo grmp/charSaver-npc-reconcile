@@ -50,6 +50,10 @@ test('optimization prompts prioritize aggressive deduplication and compression',
     assert.match(prompts[1], /Reject a near-copy/);
     assert.match(prompts[1], /Incidental location/);
     assert.match(prompts[0], /extract lasting effects and pending obligations from every scene/);
+    assert.match(prompts[0], /past exception from a current rule/);
+    assert.match(prompts[1], /Omission of disposable narrative alone is never a defect/);
+    assert.match(prompts[1], /allowing consolidation and relocation/);
+    assert.match(prompts[1], /turning point, deadline and condition/);
     assert.match(prompts[1], /Reject missing changes, lost causes, weakened terms, invented closure/);
     assert.match(prompts[1], /Accept omission of irrelevant episodic or third-party detail/);
     assert.match(prompts[1], /Flag scene recaps/);
