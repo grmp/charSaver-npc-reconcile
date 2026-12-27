@@ -136,8 +136,8 @@ test('combined overrides repair format with approval and scope the post-apply sc
         sendRequest: async (profileId, messages) => {
             assert.equal(profileId, 'p1');
             requests.push(messages);
-            if (messages[0].content.startsWith('Create a semantically lossless')) {
-                const { state } = JSON.parse(messages[1].content);
+            const { task, state } = JSON.parse(messages[1].content);
+            if (task === 'generate_summary') {
                 observedStates.push(state);
                 assert.equal(state.approvedRawOverrides.length, 1);
                 assert.equal(state.approvedRawOverrides[0].blockId, '1:0');
