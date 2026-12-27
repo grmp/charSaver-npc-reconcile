@@ -38,6 +38,16 @@ const eventSource = {
     makeLast(key, fn) { this.on(key, fn); },
     async emit(key, ...args) { for (const fn of events[key] || []) await fn(...args); },
 };
+function optimizationValidationResponse(messages, issues = []) {
+    const input = JSON.parse(messages[1].content);
+    const response = { valid: issues.length === 0, issues: issues.map(meaning => ({
+        id: 'draft', kind: 'unsupported_addition', meaning,
+        impact: 'Synthetic character impact', correction: 'Synthetic correction',
+    })), review: (input.reviewPlan || []).map(field => ({
+        id: field.id, class: 'character', status: 'preserved',
+    })) };
+    return response;
+}
 const entry = (uid, content, comment = '') => ({ uid, content, comment, disable: false, key: ['Lena'] });
 const block = minute => '<npc_update name="Lena" timestamp="2025-01-01T10:0' + minute + '">\n'
     + '- Relationships=\n  - Marcus= role=partner; trust=' + minute + '\n</npc_update>';
@@ -129,9 +139,13 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
             if (generationMode === 'optimize') {
                 const { state, task } = JSON.parse(messages[1].content);
                 if (task === 'validate_summary' && state.npc === 'Dara')
-                    return { content: JSON.stringify({ valid: false, issues: ['Check synthetic goal', 'Check synthetic trust'] }) };
-                if (task === 'validate_summary') return { content: JSON.stringify({ valid: true, issues: [] }) };
-                return { content: JSON.stringify({ content: state.previousSummary.content.replace(/(Stay safe\. )+/g, ''),
+                    return { content: JSON.stringify(optimizationValidationResponse(messages,
+                        ['Check synthetic goal', 'Check synthetic trust'])) };
+                if (task === 'validate_summary')
+                    return { content: JSON.stringify(optimizationValidationResponse(messages)) };
+                const content = state.previousSummary.content.replace(/(Stay safe\. )+/g, '');
+                return { content: JSON.stringify({ content: state.npc === 'Dara'
+                    ? content.replace(/^- Goals=.*\n/m, '') : content,
                     warnings: [], coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: '' })) }) };
             }
             if (generationMode === 'winners') {
@@ -516,6 +530,28 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     await until(() => find('NPC summaries'));
     find('NPC summaries').onclick();
     await until(() => find('Optimize'));
+    const draftInput = modal().tree.find(node => node.attributes['aria-label'] === 'Edited draft for UID 20');
+    draftInput.value = data.entries[20].content;
+    draftInput.oninput();
+    find('Validate edited draft · UID 20').onclick();
+    await until(() => find('Back to summaries'));
+    assert.equal(requests.length, 1);
+    assert.equal(JSON.parse(requests[0][1].content).task, 'validate_summary');
+    assert.equal(find('Apply selected').disabled, true);
+    assert.ok(find('Confirm manual review and select'));
+    assert.equal(writes.length, before);
+    requests.length = 0;
+    find('Back to summaries').onclick();
+    await until(() => find('Optimize'));
+    find('Optimize Dara · UID 20').onclick();
+    await until(() => find('Back to summaries'));
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(messages => JSON.parse(messages[1].content).state.previousSummary.uid === 20));
+    assert.match(confirmations.at(-1), /UID 20.*Optimize 1 of 2.*Up to 2/s);
+    assert.equal(writes.length, before);
+    requests.length = 0;
+    find('Back to summaries').onclick();
+    await until(() => find('Optimize'));
     find('Optimize').onclick();
     await until(() => find('Apply selected'));
     assert.equal(requests.length, 4);
@@ -523,13 +559,23 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(boxes.length, 2);
     assert.equal(boxes.filter(box => box.checked).length, 0);
     assert.equal(boxes.filter(box => box.disabled).length, 1);
-    assert.ok(find('Independent validation failed. Check synthetic goal\nCheck synthetic trust'));
+    assert.ok(modal().tree.some(node => node.textContent.includes('Independent validation failed.')
+        && node.textContent.includes('Check synthetic goal') && node.textContent.includes('Check synthetic trust')),
+    JSON.stringify(modal().tree.map(node => node.textContent)));
     assert.equal(find('Apply selected').disabled, true);
     const approve = find('Confirm manual review and select');
     const originalConfirm = globalThis.confirm;
-    globalThis.confirm = () => false;
+    let declinedReview = '';
+    globalThis.confirm = message => { declinedReview = message; return false; };
     approve.onclick();
     assert.equal(find('Apply selected').disabled, true);
+    assert.match(declinedReview, /every lasting character fact, development, current relationship meaning/);
+    assert.match(declinedReview, /condition, qualifier and unresolved tension is preserved/);
+    assert.match(declinedReview, /no weakened conditions or false attribution/);
+    assert.match(declinedReview, /no facts, motives, habits or closure were invented/);
+    assert.match(declinedReview, /no unsupported generalizations or additions were introduced/);
+    assert.match(declinedReview, /no new contradictions were introduced/);
+    assert.match(declinedReview, /only nonqualifying episode detail was omitted/);
     globalThis.confirm = originalConfirm;
     approve.onclick();
     assert.match(confirmations.at(-1), /UID 20.*Dara/);
@@ -544,7 +590,9 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(data.entries[21].comment, summaryComment('Dara'));
     assert.ok(confirmations.at(-1).includes('Original UIDs: 20'));
     assert.match(confirmations.at(-1), /without successful independent validation · UIDs: 20/);
+    assert.match(confirmations.at(-1), /Manual override includes structure changes · UIDs: 20/);
     assert.match(storage.get(journalKey), /Manually reviewed/);
+    assert.match(storage.get(journalKey), /structure-change override/);
     assert.doesNotMatch(storage.get(journalKey), /npc_update|Stay safe|Check synthetic/);
     delete globalThis.__summaryService;
 });

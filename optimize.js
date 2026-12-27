@@ -1,5 +1,5 @@
 import { analyze, canonical } from './analysis.js';
-import { optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
+import { editedOptimization, optimizationStructureChanges, optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
 import { activationTemplate, applySummary, createSummaryBatch, summaryScanProblem,
     unresolvedSummaryBatches } from './summary-workflow.js';
 import { ensure } from './workflow.js';
@@ -13,7 +13,7 @@ function prepare(group, limit) {
     ensure(group.summaries.length === 1, 'Multiple active summaries');
     const row = group.summaries[0], { uid, content } = row.entry;
     const output = { name: group.name, timestamp: row.blocks[0].timestamp };
-    validateSummaryContent(content, output);
+    validateSummaryContent(content, output, [], 'optimize');
     const state = { operation: 'optimize', npc: group.name, output, updates: [],
         previousSummary: { uid, content, timestamp: output.timestamp }, coverageIds: ['summary:' + uid] };
     ensure(JSON.stringify(state).length <= limit, 'Summary exceeds input limit');
@@ -44,10 +44,15 @@ const manualApprovals = new WeakSet();
 
 export function confirmManualReview(item, ask) {
     ensure(checked.has(item) && item.reviewRequired, 'Manual review unavailable.');
+    const override = item.structureChanges?.changed
+        ? ' You are explicitly overriding both the validation result and the structure-change safeguard.'
+        : ' You are explicitly overriding the validation result.';
     if (!ask('UID ' + item.uid + ' · ' + item.name + '\n' + item.reason
-        + '\n\nIndependent validation did not pass. This replacement could lose information.'
-        + ' Have you compared both versions and verified that all details are preserved?'
-        + ' Confirm to select this draft for final approval.')) return false;
+        + '\n\nIndependent validation did not pass.' + override
+        + ' This replacement could lose character-relevant meaning or development, weaken conditions or attribution, retain episode material, or introduce unsupported or contradictory content.'
+        + ' Have you compared both versions and verified that every lasting character fact, development, current relationship meaning, goal, preference, belief, boundary, condition, qualifier and unresolved tension is preserved, with no weakened conditions or false attribution?'
+        + ' Also verify that no facts, motives, habits or closure were invented, no unsupported generalizations or additions were introduced, no new contradictions were introduced, and only nonqualifying episode detail was omitted?'
+        + ' Confirm this manual override and select the draft for final approval.')) return false;
     manualApprovals.add(item);
     return true;
 }
@@ -64,7 +69,9 @@ function validationReason(error) {
     return 'Independent validation unavailable. ' + (error?.message || 'No diagnostic was returned.');
 }
 
-export async function assessOptimizations(rows, counter, config, signal, check, progress, request) {
+export async function assessOptimizations(rows, counter, config, signal, check, progress, request, editedText) {
+    const edited = editedText !== undefined;
+    ensure(!edited || rows.length === 1, 'Select one summary to check edits.');
     const results = [];
     async function checkContext() {
         await check();
@@ -82,21 +89,31 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             results.push({ ...row, reason: 'Original token count unavailable' });
             continue;
         }
-        progress(row, 'Generating');
-        try { proposal = await optimizeDraft(row.state, config, signal, request); }
-        catch {
-            results.push({ ...row, before, reason: 'Generation failed or draft did not pass safety checks' });
+        progress(row, edited ? 'Checking edits' : 'Generating');
+        try {
+            proposal = edited ? editedOptimization(row.state, editedText)
+                : await optimizeDraft(row.state, config, signal, request);
+        }
+        catch (error) {
+            // Expose only local diagnostics. Provider payloads and draft text stay private.
+            const message = error?.message || '';
+            const reason = error?.code === 'SUMMARY_UNCERTAINTY' ? 'The writer reported uncertainty.'
+                : error?.code === 'INVALID_SUMMARY_CONTENT' ? 'Invalid summary grammar or identity.'
+                : /^(Invalid optimization fields: |Field draft was not valid JSON|Summary request timed out|Summary response reached|Summary connection or response failure|Empty summary response|Summary response contained reasoning)/.test(message)
+                    ? message : 'Draft did not pass safety checks.';
+            results.push({ ...row, before, reason: 'Generation failed. ' + reason });
         }
         await checkContext();
         if (!proposal) continue;
         const { content } = proposal;
+        const structureChanges = optimizationStructureChanges(row.state, proposal);
         try { counts = savings(before, counter.count(content)); }
         catch {
             counter.check();
             results.push({ ...row, before, content, reason: 'Draft token count unavailable' });
             continue;
         }
-        const item = { ...row, ...counts, content };
+        const item = { ...row, ...counts, content, edited, structureChanges };
         progress(row, 'Validating');
         try {
             await validateOptimization(row.state, proposal, config, signal, request);
@@ -106,7 +123,9 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         } catch (error) {
             signal.throwIfAborted();
             if (error?.name === 'AbortError') throw error;
-            const pending = Object.freeze({ ...item, reviewRequired: true, reason: validationReason(error) });
+            const reason = validationReason(error) + (structureChanges.changed
+                ? ' Structure changes are present and are included in the required manual override.' : '');
+            const pending = Object.freeze({ ...item, reviewRequired: true, reason });
             checked.set(pending, counter);
             results.push(pending);
         }
@@ -122,7 +141,7 @@ function preflight(scan, item, counter, limit) {
     const group = scan.groups.find(g => g.name === item.name);
     ensure(group && canonical(group.summaries[0]?.entry) === item.fingerprint, 'Original summary changed.');
     const prepared = prepare(group, limit);
-    validateSummaryContent(item.content, prepared.state.output);
+    validateSummaryContent(item.content, prepared.state.output, [], 'optimize');
     ensure(counter.count(item.original) === item.before && counter.count(item.content) === item.after, 'Token counts changed. Run Optimize again.');
     return prepared;
 }
@@ -143,7 +162,8 @@ export async function applyOptimizations({ selected, scope, data, log, counter, 
         io.beforeDispatch = () => { guard(); counter.check(); beforeDispatch?.(); };
         await io.check(expected, 'createentry');
         const batch = await createSummaryBatch(scope, source, state, item.content, template);
-        if (manuallyReviewed(item)) batch.items[0].reason = 'Optimize · Manually reviewed after unsuccessful validation';
+        if (manuallyReviewed(item)) batch.items[0].reason = 'Optimize · Manually reviewed after unsuccessful validation'
+            + (item.structureChanges?.changed ? ' with explicit structure-change override' : '');
         io.beforeDispatch();
         log.history.push(batch);
         const applied = await applySummary({ batch, name: item.name, state, content: item.content,

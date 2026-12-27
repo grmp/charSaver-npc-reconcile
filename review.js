@@ -1,6 +1,6 @@
 import { estimate, invalidScopes } from './analysis.js';
 import { scoreFailures } from './decision.js';
-import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
+import { OPTIMIZE_PROMPT_VERSION, conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 import { confirmManualReview, manuallyReviewed } from './optimize.js';
@@ -262,6 +262,25 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             el(section, 'h3', 'Optimize active summaries');
             el(section, 'p', count + ' active · Validated drafts saving at least 15% are preselected. Updates stay unchanged.', 'nr-help');
             button(section, 'Optimize', () => choose('optimize')).disabled = !summaryConfigured || Boolean(writeBlocked);
+            const individual = el(section, 'details');
+            el(individual, 'summary', 'Optimize one NPC');
+            for (const group of scan.groups) {
+                if (group.summaries.length !== 1) continue;
+                const uid = group.summaries[0].entry.uid;
+                button(individual, 'Optimize ' + group.name + ' · UID ' + uid,
+                    () => choose({ type: 'optimizeOne', uid })).disabled = !summaryConfigured || Boolean(writeBlocked);
+                const edit = el(individual, 'details');
+                el(edit, 'summary', 'Check edited draft · UID ' + uid);
+                const input = el(edit, 'textarea', '', 'text_pole');
+                input.rows = 8;
+                input.spellcheck = false;
+                input.placeholder = 'Paste the complete edited npc_update block';
+                input.setAttribute('aria-label', 'Edited draft for UID ' + uid);
+                const check = button(edit, 'Validate edited draft · UID ' + uid,
+                    () => choose({ type: 'optimizeOne', uid, editedText: input.value }));
+                check.disabled = true;
+                input.oninput = () => { check.disabled = !input.value.trim() || !summaryConfigured || Boolean(writeBlocked); };
+            }
         }
         el(section, 'h3', 'Combine updates by NPC');
         el(section, 'p', 'Applying a summary replaces all active updates for that NPC, including protected updates and any previous summary. The originals are deactivated, never deleted.', 'nr-help');
@@ -723,8 +742,8 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
 export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection }) {
     const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
     el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
-    el(main, 'p', 'Full entry token counts using ' + tokenizer
-        + '. Savings of 15% or more are preselected. You can select any other validated draft, even if it uses more tokens. Review each comparison for missing details. Validation can miss errors.', 'nr-help');
+    el(main, 'p', 'Optimize prompt v' + OPTIMIZE_PROMPT_VERSION + ' · Full entry token counts using ' + tokenizer
+        + '. Savings of 15% or more are preselected. Validated drafts and confirmed manual overrides can be selected, even if they use more tokens. Review each comparison for missing character meaning or development, weakened conditions or false attribution, retained episode material, and invented motives, unsupported generalizations, additions or new contradictions. Validation can miss errors.', 'nr-help');
     const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
     button(footer, 'Back to summaries', () => choose('discardOptimizations'));
     function refresh() {
@@ -748,6 +767,7 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
         el(line, 'strong', row.name + ' · UID ' + row.uid);
         const percent = row.after ? ' · ' + (Math.floor(10000 * (row.before - row.after) / row.before) / 100) + '%' : '';
         el(line, 'span', (row.before ?? '—') + ' → ' + (row.after ?? '—') + ' tokens' + percent);
+        if (row.edited) el(card, 'div', 'Edited draft · checked against the active summary', 'nr-help');
         el(card, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
         if (row.content) {
             const panel = el(card, 'details');
@@ -762,7 +782,8 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
                 const approved = () => {
                     review.hidden = true;
                     box.disabled = false;
-                    el(panel, 'p', 'Manually reviewed. Independent validation did not pass.', 'nr-help');
+                    el(panel, 'p', 'Manually reviewed' + (row.structureChanges?.changed
+                        ? ' with explicit structure-change override' : '') + '. Independent validation did not pass.', 'nr-help');
                 };
                 const review = button(panel, 'Confirm manual review and select', () => {
                     if (!confirmManualReview(row, message => confirm(message))) return;

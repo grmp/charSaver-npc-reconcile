@@ -376,7 +376,17 @@ test('generation requires strict content, complete coverage and independent vali
     };
     const result = await generateSummary(state, {}, null, request, null, event => progress.push(event));
     assert.equal(calls.length, 2);
-    assert.match(calls[0][0].content, /semantically lossless/);
+    for (const [system] of calls) {
+        assert.match(system.content, /Preserve character development and relationship turning points/);
+        assert.match(system.content, /Preserve all open commitments/);
+        assert.match(system.content, /exact terms, timing, conditions/);
+        assert.match(system.content, /Omit scene chronology/);
+        assert.match(system.content, /third-party biographies/);
+        assert.match(system.content, /Do not generalize a single action/);
+        assert.match(system.content, /Never assume VectFox/);
+    }
+    assert.match(calls[1][0].content, /Reject missing changes, lost causes, weakened terms/);
+    assert.match(calls[1][0].content, /Flag scene recaps/);
     assert.match(calls[0][0].content, /standalone prose/);
     assert.match(calls[0][0].content, /free-text update evidence/);
     assert.doesNotMatch(calls[0][1].content, /Original profile/);
@@ -419,6 +429,32 @@ test('generation requires strict content, complete coverage and independent vali
     await assert.rejects(generateSummary(state, { maxTokens: 1 }, null,
         async () => ({ text: JSON.stringify(proposal(state)) })), /token estimate/);
 });
+test('scene-only coverage requires a reason and cannot bypass independent validation of mixed evidence', async () => {
+    const data = fixture();
+    data.entries[1].content = block(stamp(1), '- Behaviour= Lena crossed the tiled hall.');
+    data.entries[2].content = block(stamp(2), '- Background= At the gate Lena began trusting Marcus after he defended her. She promised to deliver his key by noon.');
+    const { state } = summaryEvidence(group(data));
+    const value = proposal(state);
+    value.content = block(stamp(2), '- Relationships=\n  - Marcus= trust=growing after his defense');
+    const scene = value.coverage[0];
+    scene.disposition = 'out_of_scope';
+    scene.reason = ' ';
+    assert.throws(() => parseSummaryProposal(JSON.stringify(value), state), /coverage/);
+    scene.reason = 'Incidental movement only';
+    assert.deepEqual(parseSummaryProposal(JSON.stringify(value), state).coverage, value.coverage);
+    let checked = false;
+    await assert.rejects(generateSummary(state, {}, null, async (_, messages) => {
+        const input = JSON.parse(messages[1].content);
+        if (input.task === 'generate_summary') return { text: JSON.stringify(value) };
+        assert.equal(input.task, 'validate_summary');
+        assert.equal(input.state.updates[1].content, data.entries[2].content);
+        assert.equal(input.proposal.coverage[0].disposition, 'out_of_scope');
+        checked = true;
+        return { text: JSON.stringify({ valid: false, issues: ['Missing delivery promise'] }) };
+    }), /Missing delivery promise/);
+    assert.ok(checked);
+});
+
 test('authorized format repair preserves strict validation and aggregates usage', async () => {
     const state = summaryEvidence(group(fixture())).state;
     const calls = [], authorizations = [], progress = [];
