@@ -43,17 +43,23 @@ test('optimization prompts prioritize aggressive deduplication and compression',
     assert.ok(row);
     const prompts = [generationMessages(row.state), validationMessages(row.state, { warnings: [] })]
         .map(messages => messages[0].content);
-    assert.match(prompts[0], /union of their details/);
+    assert.match(prompts[0], /Aggressively deduplicate across lines and sections/);
     assert.match(prompts[0], /compress every line/);
-    assert.match(prompts[1], /Assess fidelity only/);
+    assert.match(prompts[0], /extract lasting effects and pending obligations from every scene/);
+    assert.match(prompts[1], /Reject missing changes, lost causes, weakened terms, invented closure/);
+    assert.match(prompts[1], /Accept omission of irrelevant episodic or third-party detail/);
+    assert.match(prompts[1], /Flag scene recaps/);
     assert.match(prompts[1], /each proposed claim against the original/);
     for (const prompt of prompts) {
-        assert.doesNotMatch(prompt, /tieGroups|approvedRawOverrides|state.winners/);
-        assert.match(prompt, /aggressively deduplicate repeated or paraphrased information across lines and sections/);
-        assert.match(prompt, /shortest clear formulation/);
-        assert.match(prompt, /Preserve every distinct fact, section and relationship property/);
-        assert.match(prompt, /Never drop distinct information/);
-        assert.doesNotMatch(prompt, /Keep concise formatted lines unchanged/);
+        assert.doesNotMatch(prompt, /tieGroups|approvedRawOverrides|state.winners|out_of_scope|Use superseded/);
+        assert.match(prompt, /Preserve character development and relationship turning points/);
+        assert.match(prompt, /Preserve all open commitments/);
+        assert.match(prompt, /exact terms, timing, conditions, exceptions/);
+        assert.match(prompt, /Omit scene chronology/);
+        assert.match(prompt, /third-party biographies/);
+        assert.match(prompt, /exactly the same set of section labels/);
+        assert.match(prompt, /Never sacrifice these to meet a length target/);
+        assert.doesNotMatch(prompt, /every original claim survives|union of their details|keep the full incident/i);
     }
 });
 
