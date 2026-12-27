@@ -743,7 +743,7 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
     const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
     el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
     el(main, 'p', 'Optimize prompt v' + OPTIMIZE_PROMPT_VERSION + ' · Full entry token counts using ' + tokenizer
-        + '. Savings of 15% or more are preselected. You can select any other validated draft, even if it uses more tokens. Review each comparison for missing character meaning or development, weakened conditions or false attribution, retained episode material, and invented motives, unsupported generalizations, additions or new contradictions. Validation can miss errors.', 'nr-help');
+        + '. Savings of 15% or more are preselected. Validated drafts and confirmed manual overrides can be selected, even if they use more tokens. Review each comparison for missing character meaning or development, weakened conditions or false attribution, retained episode material, and invented motives, unsupported generalizations, additions or new contradictions. Validation can miss errors.', 'nr-help');
     const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
     button(footer, 'Back to summaries', () => choose('discardOptimizations'));
     function refresh() {
@@ -782,7 +782,8 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
                 const approved = () => {
                     review.hidden = true;
                     box.disabled = false;
-                    el(panel, 'p', 'Manually reviewed. Independent validation did not pass.', 'nr-help');
+                    el(panel, 'p', 'Manually reviewed' + (row.structureChanges?.changed
+                        ? ' with explicit structure-change override' : '') + '. Independent validation did not pass.', 'nr-help');
                 };
                 const review = button(panel, 'Confirm manual review and select', () => {
                     if (!confirmManualReview(row, message => confirm(message))) return;

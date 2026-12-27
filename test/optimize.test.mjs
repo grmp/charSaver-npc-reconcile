@@ -571,6 +571,55 @@ test('manual review binds the exact failed draft and keeps local safeguards mand
     assert.throws(() => confirmManualReview(blocked.result[0], () => true));
 });
 
+test('manual override applies a failed generated draft with structure changes', async () => {
+    const data = fixture();
+    const { result } = await assess(data, {
+        edit: draft => { draft.content = draft.content.replace(/^- Goals=.*\n/m, ''); },
+        validation: { valid: false, issues: ['Lost condition'] },
+    });
+    const [item] = result;
+    assert.equal(item.structureChanges.changed, true);
+    assert.equal(item.reviewRequired, true);
+    assert.equal(item.validated, undefined);
+    const { args, stored } = setup(data, [item]);
+    await assert.rejects(applyOptimizations(args), /Unverified/);
+    assert.throws(() => confirmManualReview({ ...item }, () => true));
+    let prompt = '';
+    assert.equal(confirmManualReview(item, text => { prompt = text; return false; }), false);
+    assert.match(prompt, /overriding both the validation result and the structure-change safeguard/);
+    await assert.rejects(applyOptimizations(args), /Unverified/);
+    assert.equal(confirmManualReview(item, () => true), true);
+    await applyOptimizations(args);
+    assert.equal(stored.entries[1].disable, true);
+    assert.doesNotMatch(stored.entries[6].content, /- Goals=/);
+    assert.match(args.log.history[0].items.find(item => item.operation === 'disable').reason,
+        /structure-change override/);
+});
+
+test('manual override also applies to an edited draft after failed validation', async () => {
+    const data = fixture();
+    const rows = optimizationRows(analyze(data, 0), limit).filter(row => row.uid === 1);
+    const editedText = rows[0].original.replace(/^- Goals=.*\n/m, '');
+    let calls = 0;
+    const result = await assessOptimizations(rows, counter, {}, new AbortController().signal, noop, noop,
+        async (_, messages) => {
+            calls++;
+            assert.equal(JSON.parse(messages[1].content).task, 'validate_summary');
+            return JSON.stringify(validationResponse(messages, { valid: false, issues: ['Lost condition'] }));
+        }, editedText);
+    assert.equal(calls, 1);
+    const [item] = result;
+    assert.equal(item.edited, true);
+    assert.equal(item.structureChanges.changed, true);
+    assert.equal(item.reviewRequired, true);
+    const { args, stored } = setup(data, [item]);
+    await assert.rejects(applyOptimizations(args), /Unverified/);
+    assert.equal(confirmManualReview(item, () => true), true);
+    await applyOptimizations(args);
+    assert.equal(stored.entries[1].disable, true);
+    assert.doesNotMatch(stored.entries[6].content, /- Goals=/);
+});
+
 test('missing validator diagnostics and malformed responses have distinct explanations', async () => {
     const rejected = await assess(fixture(), { validation: { valid: false, issues: [] } });
     assert.match(rejected.result[0].reason, /without giving a reason/);

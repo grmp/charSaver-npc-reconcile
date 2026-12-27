@@ -143,7 +143,9 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
                         ['Check synthetic goal', 'Check synthetic trust'])) };
                 if (task === 'validate_summary')
                     return { content: JSON.stringify(optimizationValidationResponse(messages)) };
-                return { content: JSON.stringify({ content: state.previousSummary.content.replace(/(Stay safe\. )+/g, ''),
+                const content = state.previousSummary.content.replace(/(Stay safe\. )+/g, '');
+                return { content: JSON.stringify({ content: state.npc === 'Dara'
+                    ? content.replace(/^- Goals=.*\n/m, '') : content,
                     warnings: [], coverage: state.coverageIds.map(id => ({ id, disposition: 'preserved', reason: '' })) }) };
             }
             if (generationMode === 'winners') {
@@ -536,7 +538,7 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(requests.length, 1);
     assert.equal(JSON.parse(requests[0][1].content).task, 'validate_summary');
     assert.equal(find('Apply selected').disabled, true);
-    assert.equal(find('Confirm manual review and select'), undefined);
+    assert.ok(find('Confirm manual review and select'));
     assert.equal(writes.length, before);
     requests.length = 0;
     find('Back to summaries').onclick();
@@ -588,7 +590,9 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     assert.equal(data.entries[21].comment, summaryComment('Dara'));
     assert.ok(confirmations.at(-1).includes('Original UIDs: 20'));
     assert.match(confirmations.at(-1), /without successful independent validation · UIDs: 20/);
+    assert.match(confirmations.at(-1), /Manual override includes structure changes · UIDs: 20/);
     assert.match(storage.get(journalKey), /Manually reviewed/);
+    assert.match(storage.get(journalKey), /structure-change override/);
     assert.doesNotMatch(storage.get(journalKey), /npc_update|Stay safe|Check synthetic/);
     delete globalThis.__summaryService;
 });

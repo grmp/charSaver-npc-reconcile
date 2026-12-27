@@ -43,12 +43,16 @@ const checked = new WeakMap();
 const manualApprovals = new WeakSet();
 
 export function confirmManualReview(item, ask) {
-    ensure(checked.has(item) && item.reviewRequired && !item.structureChanges?.changed, 'Manual review unavailable.');
+    ensure(checked.has(item) && item.reviewRequired, 'Manual review unavailable.');
+    const override = item.structureChanges?.changed
+        ? ' You are explicitly overriding both the validation result and the structure-change safeguard.'
+        : ' You are explicitly overriding the validation result.';
     if (!ask('UID ' + item.uid + ' · ' + item.name + '\n' + item.reason
-        + '\n\nIndependent validation did not pass. This replacement could lose character-relevant meaning or development, weaken conditions or attribution, retain episode material, or introduce unsupported or contradictory content.'
+        + '\n\nIndependent validation did not pass.' + override
+        + ' This replacement could lose character-relevant meaning or development, weaken conditions or attribution, retain episode material, or introduce unsupported or contradictory content.'
         + ' Have you compared both versions and verified that every lasting character fact, development, current relationship meaning, goal, preference, belief, boundary, condition, qualifier and unresolved tension is preserved, with no weakened conditions or false attribution?'
         + ' Also verify that no facts, motives, habits or closure were invented, no unsupported generalizations or additions were introduced, no new contradictions were introduced, and only nonqualifying episode detail was omitted?'
-        + ' Confirm to select this draft for final approval.')) return false;
+        + ' Confirm this manual override and select the draft for final approval.')) return false;
     manualApprovals.add(item);
     return true;
 }
@@ -119,17 +123,9 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         } catch (error) {
             signal.throwIfAborted();
             if (error?.name === 'AbortError') throw error;
-            if (edited) {
-                results.push({ ...item, reason: validationReason(error)
-                    + (structureChanges.changed ? ' Structure changes require successful independent validation.' : '') });
-                continue;
-            }
-            if (structureChanges.changed) {
-                results.push(Object.freeze({ ...item, reason: validationReason(error)
-                    + ' Structure changes require successful independent validation.' }));
-                continue;
-            }
-            const pending = Object.freeze({ ...item, reviewRequired: true, reason: validationReason(error) });
+            const reason = validationReason(error) + (structureChanges.changed
+                ? ' Structure changes are present and are included in the required manual override.' : '');
+            const pending = Object.freeze({ ...item, reviewRequired: true, reason });
             checked.set(pending, counter);
             results.push(pending);
         }
@@ -140,7 +136,6 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
 
 function preflight(scan, item, counter, limit) {
     ensure(checked.get(item) === counter && (item.validated || manuallyReviewed(item)), 'Unverified optimization.');
-    ensure(!item.structureChanges?.changed || item.validated, 'Structure changes require successful independent validation.');
     const problem = summaryScanProblem(scan, item.name);
     ensure(!problem, problem);
     const group = scan.groups.find(g => g.name === item.name);
@@ -167,7 +162,8 @@ export async function applyOptimizations({ selected, scope, data, log, counter, 
         io.beforeDispatch = () => { guard(); counter.check(); beforeDispatch?.(); };
         await io.check(expected, 'createentry');
         const batch = await createSummaryBatch(scope, source, state, item.content, template);
-        if (manuallyReviewed(item)) batch.items[0].reason = 'Optimize · Manually reviewed after unsuccessful validation';
+        if (manuallyReviewed(item)) batch.items[0].reason = 'Optimize · Manually reviewed after unsuccessful validation'
+            + (item.structureChanges?.changed ? ' with explicit structure-change override' : '');
         io.beforeDispatch();
         log.history.push(batch);
         const applied = await applySummary({ batch, name: item.name, state, content: item.content,

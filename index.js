@@ -870,10 +870,13 @@ function start() {
             ensure(summaryWritable && log && navigator.locks && selected.length
                 && selected.every(row => optimization.rows.includes(row) && (row.validated || manuallyReviewed(row))), 'Invalid selection.');
             const manual = selected.filter(manuallyReviewed).map(row => row.uid);
+            const manualStructure = selected.filter(row => manuallyReviewed(row) && row.structureChanges?.changed)
+                .map(row => row.uid);
             if (!confirm(scopeLabel(scope) + '\nCreate and activate the selected replacements, then disable'
                 + ' each corresponding original summary? Activation settings are copied unchanged.\nOriginal UIDs: '
                 + selected.map(row => row.uid).join(', ')
                 + (manual.length ? '\nManually reviewed without successful independent validation · UIDs: ' + manual.join(', ') : '')
+                + (manualStructure.length ? '\nManual override includes structure changes · UIDs: ' + manualStructure.join(', ') : '')
                 + '\nEach completed replacement has its own Undo.'
                 + ' A failure stops subsequent writes. Confirm no other session is editing this book.')) return false;
             progress.hidden = false;
