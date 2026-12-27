@@ -1,6 +1,6 @@
 import { estimate, invalidScopes } from './analysis.js';
 import { scoreFailures } from './decision.js';
-import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
+import { OPTIMIZE_PROMPT_VERSION, conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
 import { confirmManualReview, manuallyReviewed } from './optimize.js';
@@ -723,7 +723,7 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
 export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection }) {
     const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
     el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
-    el(main, 'p', 'Full entry token counts using ' + tokenizer
+    el(main, 'p', 'Optimize prompt v' + OPTIMIZE_PROMPT_VERSION + ' · Full entry token counts using ' + tokenizer
         + '. Savings of 15% or more are preselected. You can select any other validated draft, even if it uses more tokens. Review each comparison for missing details. Validation can miss errors.', 'nr-help');
     const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
     button(footer, 'Back to summaries', () => choose('discardOptimizations'));

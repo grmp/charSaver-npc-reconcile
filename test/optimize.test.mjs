@@ -44,7 +44,11 @@ test('optimization prompts prioritize aggressive deduplication and compression',
     const prompts = [generationMessages(row.state), validationMessages(row.state, { warnings: [] })]
         .map(messages => messages[0].content);
     assert.match(prompts[0], /Aggressively deduplicate across lines and sections/);
-    assert.match(prompts[0], /compress every line/);
+    assert.match(prompts[0], /empty outline/);
+    assert.match(prompts[0], /Merge repeated labels/);
+    assert.doesNotMatch(prompts[0], /compress every line|soft guide/);
+    assert.match(prompts[1], /Reject a near-copy/);
+    assert.match(prompts[1], /Incidental location/);
     assert.match(prompts[0], /extract lasting effects and pending obligations from every scene/);
     assert.match(prompts[1], /Reject missing changes, lost causes, weakened terms, invented closure/);
     assert.match(prompts[1], /Accept omission of irrelevant episodic or third-party detail/);
@@ -61,6 +65,17 @@ test('optimization prompts prioritize aggressive deduplication and compression',
         assert.match(prompt, /Never sacrifice these to meet a length target/);
         assert.doesNotMatch(prompt, /every original claim survives|union of their details|keep the full incident/i);
     }
+});
+
+test('long Optimize sources get a soft writing goal without biasing validation', () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content.replace('Find shelter.', 'Walk past the gate. '.repeat(200));
+    const words = state.previousSummary.content.trim().split(/\s+/u).length;
+    const prompt = generationMessages(state)[0].content;
+    assert.ok(prompt.includes('roughly ' + Math.round(words * 0.4) + ' words'));
+    assert.match(prompt, /Exceed it whenever necessary/);
+    assert.doesNotMatch(prompt, /Walk past the gate/);
+    assert.doesNotMatch(validationMessages(state, {})[0].content, /soft guide|source words/);
 });
 
 test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
