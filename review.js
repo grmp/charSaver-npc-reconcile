@@ -3,6 +3,7 @@ import { scoreFailures } from './decision.js';
 import { conflictOptions, DEFAULT_SUMMARY_INPUT_LIMIT, malformedRawTargets, summaryEvidence, winnerText } from './summary.js';
 import { activationConflictFields, activationSources, activationTemplate, summaryIdentityProblem } from './summary-workflow.js';
 import { eligible, selectionRequestLimit, selectionSets } from './workflow.js';
+import { confirmManualReview, manuallyReviewed } from './optimize.js';
 import { describePlacement } from './placement.js';
 
 export function el(parent, tag, text = '', cls = '') {
@@ -256,6 +257,12 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             : 'Choose an NPC to draft a summary. Review it before applying any changes.');
         button(footer, 'History', () => choose('history'));
         const section = el(main, 'section', '', 'nr-summary-section');
+        const count = scan.groups.reduce((n, g) => n + g.summaries.length, scan.invalid.filter(r => r.summary).length);
+        if (count) {
+            el(section, 'h3', 'Optimize active summaries');
+            el(section, 'p', count + ' active · Validated drafts saving at least 15% are preselected. Updates stay unchanged.', 'nr-help');
+            button(section, 'Optimize', () => choose('optimize')).disabled = !summaryConfigured || Boolean(writeBlocked);
+        }
         el(section, 'h3', 'Combine updates by NPC');
         el(section, 'p', 'Applying a summary replaces all active updates for that NPC, including protected updates and any previous summary. The originals are deactivated, never deleted.', 'nr-help');
         el(section, 'p', 'Up to 2 paid requests per draft for generation and validation. Repairs require separate approval.', 'nr-cost');
@@ -711,4 +718,61 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
     label.textContent = 'The draft passed validation. Review the summary before applying it. No entries have changed.';
     button(footer, 'Back', () => choose('review'));
     button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
+}
+
+export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection }) {
+    const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
+    el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
+    el(main, 'p', 'Full entry token counts using ' + tokenizer
+        + '. Savings of 15% or more are preselected. You can select any other validated draft, even if it uses more tokens. Review each comparison for missing details. Validation can miss errors.', 'nr-help');
+    const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
+    button(footer, 'Back to summaries', () => choose('discardOptimizations'));
+    function refresh() {
+        const saved = [...picked].reduce((n, row) => n + row.before - row.after, 0);
+        label.textContent = (writable ? '' : 'Review only · ') + picked.size + ' selected · '
+            + (saved < 0 ? -saved + ' extra tokens' : saved + ' tokens saved');
+        apply.disabled = !writable || !picked.size;
+    }
+    for (const row of rows) {
+        const card = el(main, 'section', '', 'nr-optimize');
+        const line = el(card, 'label');
+        const box = el(line, 'input');
+        box.type = 'checkbox';
+        box.checked = picked.has(row);
+        box.disabled = !writable || !(row.validated || manuallyReviewed(row));
+        box.onchange = () => {
+            if (box.checked && (row.validated || manuallyReviewed(row))) picked.add(row);
+            else picked.delete(row);
+            refresh();
+        };
+        el(line, 'strong', row.name + ' · UID ' + row.uid);
+        const percent = row.after ? ' · ' + (Math.floor(10000 * (row.before - row.after) / row.before) / 100) + '%' : '';
+        el(line, 'span', (row.before ?? '—') + ' → ' + (row.after ?? '—') + ' tokens' + percent);
+        el(card, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
+        if (row.content) {
+            const panel = el(card, 'details');
+            el(panel, 'summary', row.reviewRequired ? 'Compare versions for manual review' : 'Compare versions');
+            const pair = el(panel, 'div', '', 'nr-pair nr-summary-diff');
+            for (const [heading, text] of [['Original', row.original], ['Proposed', row.content]]) {
+                const column = el(pair, 'div');
+                el(column, 'small', heading);
+                el(column, 'pre', text);
+            }
+            if (row.reviewRequired && writable) {
+                const approved = () => {
+                    review.hidden = true;
+                    box.disabled = false;
+                    el(panel, 'p', 'Manually reviewed. Independent validation did not pass.', 'nr-help');
+                };
+                const review = button(panel, 'Confirm manual review and select', () => {
+                    if (!confirmManualReview(row, message => confirm(message))) return;
+                    approved();
+                    box.checked = true;
+                    box.onchange();
+                });
+                if (manuallyReviewed(row)) approved();
+            }
+        }
+    }
+    refresh();
 }

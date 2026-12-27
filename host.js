@@ -152,3 +152,29 @@ export async function invalidateEdited(log, book, data) {
     }
     if (dirty) log.persist();
 }
+
+// Resolve the active chat tokenizer, never the character estimate or padded chat count.
+export function exactTokenizer(api) {
+    const unavailable = 'Optimize requires a SillyTavern tokenizer with verifiable token IDs and exact decoding.';
+    function identity() {
+        const { tokenizerId: id, tokenizerKey: key, tokenizerName: name } = api.getFriendlyTokenizerName();
+        ensure(Number.isSafeInteger(id) && key && name && api.tokenizers[key.toUpperCase()] === id
+            && (api.ENCODE_TOKENIZERS.includes(id) || id === api.tokenizers.OPENAI || id === api.tokenizers.GPT2),
+        unavailable);
+        return { id, key, name };
+    }
+    const selected = identity();
+    const check = () => ensure(canonical(identity()) === canonical(selected), 'Tokenizer changed. Run Optimize again.');
+    return {
+        name: selected.name, check,
+        count(text) {
+            check();
+            const ids = api.getTextTokens(selected.id, text);
+            ensure(Array.isArray(ids) && ids.length > 0
+                && Array.from(ids).every(id => Number.isSafeInteger(id) && id >= 0)
+                && api.decodeTextTokens(selected.id, ids)?.text === text, unavailable);
+            check();
+            return ids.length;
+        },
+    };
+}
