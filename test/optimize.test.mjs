@@ -57,6 +57,7 @@ test('optimization prompts prioritize aggressive deduplication and compression',
     assert.match(prompts[1], /Reject missing changes, lost causes, weakened terms, invented closure/);
     assert.match(prompts[1], /Accept omission of irrelevant episodic or third-party detail/);
     assert.match(prompts[1], /Flag scene recaps/);
+    assert.match(prompts[1], /concrete incorrect portrayal or decision/);
     assert.match(prompts[1], /each proposed claim against the original/);
     for (const prompt of prompts) {
         assert.doesNotMatch(prompt, /tieGroups|approvedRawOverrides|state.winners|out_of_scope|Use superseded/);
@@ -105,15 +106,18 @@ test('long Optimize groups evidence, binds values by ID and rejects unsafe recon
     const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
     state.previousSummary.content = state.previousSummary.content
         .replace('Find shelter. Find shelter.', 'Find shelter.\n- Goals= ' + 'Survey the ridge. '.repeat(400))
-        .replace('trust=low', 'trust=low; conflict=' + 'Disputed the route. '.repeat(45));
+        .replace('trust=low', 'trust=low; conflict=' + 'Disputed the route. '.repeat(45)
+            + '; commitment=' + 'Return the boat only if insured. '.repeat(12).trim());
     const input = JSON.parse(generationMessages(state)[1].content);
     assert.deepEqual(input.requestedIds, ['F0', 'F2']);
     assert.equal(input.fields[0].evidence.length, 2);
+    assert.equal(input.fields.at(-1).id, undefined);
     const run = (values, warnings = []) => optimizeDraft(state, {}, null, async () => JSON.stringify({ values, warnings }));
     const pairs = [['F2', 'route disputed'], ['F0', 'Find shelter and survey the ridge.']];
     const draft = await run(pairs);
     assert.match(draft.content, /- Goals= Find shelter and survey the ridge\.\n- Relationships=\n  - Kai= trust=low; conflict=route disputed/);
     assert.equal(draft.coverage[0].disposition, 'preserved');
+    assert.ok(draft.content.includes('commitment=' + input.fields.at(-1).evidence[0]));
     assert.match((await run([['F2', 'disputed route; still open'], pairs[1]])).content, /disputed route, still open/);
     await assert.rejects(run(pairs.slice(1)), /missing IDs F2/);
     assert.ok(draft.content.length < state.previousSummary.content.length / 2);
