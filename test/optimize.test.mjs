@@ -78,6 +78,25 @@ test('long Optimize sources get a soft writing goal without biasing validation',
     assert.doesNotMatch(validationMessages(state, {})[0].content, /soft guide|source words/);
 });
 
+test('Optimize groups repeated labels and guides long fields without duplicating evidence or steering validation', () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content
+        .replace('Find shelter. Find shelter.', 'Find shelter.\n- Goals= ' + 'Survey the ridge. '.repeat(100))
+        .replace('trust=low', 'trust=low; conflict=' + 'Disputed the route. '.repeat(45));
+    const [system, user] = generationMessages(state);
+    const packet = JSON.parse(user.content);
+    assert.deepEqual(packet.state, state);
+    assert.deepEqual(packet.writingPlan.sections, [{ label: 'Goals', suggestedWords: 100 }]);
+    assert.deepEqual(packet.writingPlan.relationships, [{ counterpart: 'Kai', properties: [
+        { property: 'trust' }, { property: 'conflict', suggestedWords: 30 },
+    ] }]);
+    assert.doesNotMatch(JSON.stringify(packet.writingPlan), /ridge|route/);
+    assert.match(system.content, /Keep already concise fields verbatim/);
+    const validation = validationMessages(state, {});
+    assert.doesNotMatch(validation[1].content, /writingPlan|suggestedWords/);
+    assert.match(validation[0].content, /Reject lost exclusivity/);
+});
+
 test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
     const api = { ENCODE_TOKENIZERS: [3], tokenizers: { LLAMA: 3, NONE: 0 },
         getFriendlyTokenizerName: () => ({ tokenizerId: 3, tokenizerKey: 'llama', tokenizerName: 'Llama' }),
