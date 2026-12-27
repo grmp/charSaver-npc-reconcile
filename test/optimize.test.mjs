@@ -5,7 +5,8 @@ import { exactTokenizer } from '../host.js';
 import { confirmManualReview, optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
 import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
 import { renderOptimizations } from '../review.js';
-import { generationMessages, validationMessages, optimizeDraft } from '../summary.js';
+import { generationMessages, validationMessages, optimizeDraft, validateOptimization,
+    validateSummaryContent } from '../summary.js';
 
 const block = (name, minute = 1) => '<npc_update name="' + name + '" timestamp="2025-01-01T10:0' + minute + '">\n'
     + '- Goals= Find shelter. Find shelter.\n- Relationships=\n  - Kai= trust=low\n</npc_update>';
@@ -20,6 +21,17 @@ const fixture = () => ({ entries: {
 const noop = () => {};
 const limit = 10000;
 const counter = { check: noop, count: text => text.includes('shelter. Find') ? 1000 : 850 };
+function validationResponse(messages, options = {}) {
+    const input = JSON.parse(messages[1].content);
+    const issues = (options.issues || []).map(issue => typeof issue === 'string' ? {
+        id: 'draft', kind: 'unsupported_addition', meaning: issue,
+        impact: 'Synthetic character impact', correction: 'Synthetic correction',
+    } : issue);
+    return { valid: options.valid ?? issues.length === 0, issues,
+        review: options.review || (input.reviewPlan || []).map(field => ({
+            id: field.id, class: 'character', status: 'preserved',
+        })) };
+}
 async function assess(data, options = {}) {
     const rows = optimizationRows(analyze(data, 0), limit);
     const calls = [];
@@ -29,7 +41,11 @@ async function assess(data, options = {}) {
             calls.push({ state, task });
             if (options.timeout) throw Error('Timed out');
             if (task === 'validate_summary' && options.validationError) throw options.validationError;
-            if (task === 'validate_summary') return JSON.stringify(options.validation || { valid: true, issues: [] });
+            if (task === 'validate_summary') {
+                if (options.validation && !Array.isArray(options.validation.issues))
+                    return JSON.stringify(options.validation);
+                return JSON.stringify(validationResponse(messages, options.validation));
+            }
             const draft = { content: state.previousSummary.content.replace(' Find shelter.', ''),
                 warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
             options.edit?.(draft);
@@ -38,59 +54,45 @@ async function assess(data, options = {}) {
     return { result, calls };
 }
 
-test('optimization prompts prioritize aggressive deduplication and compression', () => {
+test('optimization prompts use a shared character-state contract instead of source archiving', () => {
     const row = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
     assert.ok(row);
     const prompts = [generationMessages(row.state), validationMessages(row.state, { warnings: [] })]
         .map(messages => messages[0].content);
-    assert.match(prompts[0], /Aggressively deduplicate across lines and sections/);
-    assert.match(prompts[0], /empty outline/);
-    assert.match(prompts[0], /Merge repeated labels/);
-    assert.doesNotMatch(prompts[0], /compress every line|soft guide/);
-    assert.match(prompts[1], /Reject a near-copy/);
-    assert.match(prompts[1], /Incidental location/);
-    assert.match(prompts[0], /extract lasting effects and pending obligations from every scene/);
-    assert.match(prompts[0], /past exception from a current rule/);
-    assert.match(prompts[1], /Omission of disposable narrative alone is never a defect/);
-    assert.match(prompts[1], /allowing consolidation and relocation/);
-    assert.match(prompts[1], /turning point, deadline and condition/);
-    assert.match(prompts[1], /Reject missing changes, lost causes, weakened terms, invented closure/);
-    assert.match(prompts[1], /Accept omission of irrelevant episodic or third-party detail/);
-    assert.match(prompts[1], /Flag scene recaps/);
-    assert.match(prompts[1], /concrete incorrect portrayal or decision/);
-    assert.match(prompts[1], /each proposed claim against the original/);
+    assert.match(prompts[0], /current character state/);
+    assert.match(prompts[0], /First classify each source passage as character, episode, mixed or uncertain/);
+    assert.match(prompts[0], /Do not create History or another archive section/);
+    assert.match(prompts[1], /Perform phase 1 before phase 2/);
+    assert.match(prompts[1], /In phase 2 compare the protected character meaning/);
+    assert.match(prompts[1], /retained_episode/);
     for (const prompt of prompts) {
+        assert.match(prompt, /lasting fact relevant to future characterization/);
+        assert.match(prompt, /VectFox/);
+        assert.match(prompt, /single action or reaction|one isolated action/);
+        assert.doesNotMatch(prompt, /Preserve all open commitments|preserve every distinct fact|every original claim survives/i);
         assert.doesNotMatch(prompt, /tieGroups|approvedRawOverrides|state.winners|out_of_scope|Use superseded/);
-        assert.match(prompt, /Preserve character development and relationship turning points/);
-        assert.match(prompt, /Preserve all open commitments/);
-        assert.match(prompt, /exact terms, timing, conditions, exceptions/);
-        assert.match(prompt, /Omit scene chronology/);
-        assert.match(prompt, /third-party biographies/);
-        assert.match(prompt, /exactly the same set of section labels/);
-        assert.match(prompt, /Never sacrifice these to meet a length target/);
-        assert.doesNotMatch(prompt, /every original claim survives|union of their details|keep the full incident/i);
     }
 });
 
-test('both Optimize writers and the validator distinguish protected changes and terms from illustrative evidence', () => {
+test('both Optimize writers and the validator require relevance classification before fidelity review', () => {
     const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
     const short = generationMessages(state)[0].content;
     state.previousSummary.content = state.previousSummary.content.replace('Find shelter.', 'Walk past the gate. '.repeat(300));
     const [writer, packet] = generationMessages(state);
     assert.equal(JSON.parse(packet.content).task, 'extract_memory');
-    const validator = validationMessages(state, { warnings: [] })[0].content;
+    const validation = validationMessages(state, { warnings: [] });
+    const validator = validation[0].content;
+    const input = JSON.parse(validation[1].content);
+    assert.ok(input.reviewPlan.length > 0);
+    assert.equal(input.reviewPlan[0].id, 'F0');
     for (const prompt of [short, writer.content, validator]) {
-        assert.match(prompt, /prior stance, decisive cause, changed stance/);
-        assert.match(prompt, /lasting guilt, softened defenses/);
-        assert.match(prompt, /who knows a consequential secret/);
-        assert.match(prompt, /third-party finances and biographies by default/);
-        assert.match(prompt, /exact conditional loan terms/);
-        assert.match(prompt, /Omit the fleet inventory/);
+        assert.match(prompt, /generalized lasting facts|generalized lasting fact/);
+        assert.match(prompt, /VectFox/);
+        assert.match(prompt, /single action or reaction|one isolated action/);
     }
-    assert.match(validator, /accept the absence of shipyard names/);
-    assert.match(validator, /makes the conditional promise unconditional/);
-    assert.match(validator, /Do not mix disposable evidence into a valid correction/);
-    assert.match(validator, /Report unresolved material uncertainty/);
+    assert.match(validator, /review contains exactly one object for every reviewPlan id/);
+    assert.match(validator, /issues contains objects, never strings/);
+    assert.match(validator, /concrete incorrect portrayal or decision/);
 });
 
 test('long Optimize sources get a soft writing goal without biasing validation', () => {
@@ -120,33 +122,195 @@ test('Optimize groups repeated labels and guides long fields without duplicating
     assert.match(system.content, /Keep already concise fields verbatim/);
     const validation = validationMessages(state, {});
     assert.doesNotMatch(validation[1].content, /writingPlan|suggestedWords/);
-    assert.match(validation[0].content, /Reject lost exclusivity/);
+    assert.match(validation[0].content, /Check the proposal in both directions/);
 });
 
-test('long Optimize groups evidence, binds values by ID and rejects unsafe reconstruction', async () => {
+test('long Optimize groups evidence, binds every field by ID and supports explicit episode omission', async () => {
     const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
     state.previousSummary.content = state.previousSummary.content
         .replace('Find shelter. Find shelter.', 'Find shelter.\n- Goals= ' + 'Survey the ridge. '.repeat(400))
         .replace('trust=low', 'trust=low; conflict=' + 'Disputed the route. '.repeat(45)
             + '; commitment=' + 'Return the boat only if insured. '.repeat(12).trim());
     const input = JSON.parse(generationMessages(state)[1].content);
-    assert.deepEqual(input.requestedIds, ['F0', 'F2']);
+    assert.deepEqual(input.requestedIds, ['F0', 'F1', 'F2', 'F3']);
     assert.equal(input.fields[0].evidence.length, 2);
-    assert.equal(input.fields.at(-1).id, undefined);
+    assert.equal(input.fields.at(-1).id, 'F3');
     const run = (values, warnings = []) => optimizeDraft(state, {}, null, async () => JSON.stringify({ values, warnings }));
-    const pairs = [['F2', 'route disputed'], ['F0', 'Find shelter and survey the ridge.']];
+    const pairs = [['F0', 'Find shelter and survey the ridge.'], ['F1', 'low'], ['F2', 'route disputed'],
+        ['F3', input.fields.at(-1).evidence[0]]];
     const draft = await run(pairs);
     assert.match(draft.content, /- Goals= Find shelter and survey the ridge\.\n- Relationships=\n  - Kai= trust=low; conflict=route disputed/);
     assert.equal(draft.coverage[0].disposition, 'preserved');
     assert.ok(draft.content.includes('commitment=' + input.fields.at(-1).evidence[0]));
-    assert.match((await run([['F2', 'disputed route; still open'], pairs[1]])).content, /disputed route, still open/);
-    await assert.rejects(run(pairs.slice(1)), /missing IDs F2/);
+    assert.match((await run(pairs.map(pair => pair[0] === 'F2' ? ['F2', 'disputed route; still open'] : pair))).content,
+        /disputed route, still open/);
+    await assert.rejects(run(pairs.slice(1)), /missing IDs F0/);
     assert.ok(draft.content.length < state.previousSummary.content.length / 2);
+    const omitted = await run(pairs.map(pair => pair[0] === 'F2' ? [pair[0], null] : pair));
+    assert.doesNotMatch(omitted.content, /conflict=/);
+    assert.match(omitted.content, /commitment=/);
     for (const values of [pairs.slice(1), [...pairs, pairs[0]], [...pairs, ['F1', 'high']],
-        [['F2', 'quiet; trust=high'], pairs[1]], [pairs[0], ['F0', 'safe\n- Goals= extra']]])
+        pairs.map(pair => pair[0] === 'F2' ? ['F2', 'quiet; trust=high'] : pair),
+        pairs.map(pair => pair[0] === 'F1' ? [pair[0], ''] : pair),
+        [pairs[0], ['F0', 'safe\n- Goals= extra'], ...pairs.slice(1)]])
         await assert.rejects(run(values), /Invalid optimization fields/);
     await assert.rejects(run(pairs, ['uncertain']), /uncertainty/);
     assert.deepEqual(JSON.parse(validationMessages(state, draft)[1].content).state, state);
+});
+
+test('structured optimization validation enforces episode omission and mixed diagnostics', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    const original = state.previousSummary.content;
+    const proposal = { content: original, warnings: [],
+        coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+    const input = JSON.parse(validationMessages(state, proposal)[1].content);
+    const review = input.reviewPlan.map(field => ({ id: field.id, class: 'character', status: 'preserved' }));
+    const run = (answer, draft = proposal) => validateOptimization(state, draft, {}, null,
+        async () => JSON.stringify(answer));
+    await run({ valid: true, issues: [], review });
+    const omittedReview = review.map((entry, index) => index === 0
+        ? { ...entry, class: 'episode', status: 'omitted' } : entry);
+    const omittedProposal = { ...proposal, content: original.replace(/^- Goals=.*\n/m, '') };
+    await run({ valid: true, issues: [], review: omittedReview }, omittedProposal);
+    await assert.rejects(run({ valid: true, issues: [], review: omittedReview }), /retained despite omitted review/);
+    await assert.rejects(run({ valid: true, issues: [], review: review.slice(1) }), /invalid structure/);
+    const uncertain = review.map((entry, index) => index === 0
+        ? { ...entry, class: 'uncertain', status: 'uncertain' } : entry);
+    await assert.rejects(run({ valid: true, issues: [], review: uncertain }),
+        /did not report every rejected or uncertain review/);
+    const retained = review.map((entry, index) => index === 0
+        ? { ...entry, class: 'episode', status: 'retained' } : entry);
+    await assert.rejects(run({ valid: true, issues: [], review: retained }),
+        /did not report every rejected or uncertain review/);
+    const issue = { id: input.reviewPlan[0].id, kind: 'retained_episode', meaning: 'Synthetic episode',
+        impact: 'Synthetic character impact', correction: 'Remove the episode' };
+    await assert.rejects(run({ valid: false, issues: [issue], review: retained }), error =>
+        error.code === 'SUMMARY_VALIDATION_FAILED' && error.issues[0].includes('Synthetic character impact'));
+    const secondIssue = { ...issue, meaning: 'Another synthetic episode' };
+    await assert.rejects(run({ valid: false, issues: [issue, secondIssue], review: retained }), error =>
+        error.code === 'SUMMARY_VALIDATION_FAILED' && error.issues.length === 2);
+    const missing = { id: input.reviewPlan[0].id, kind: 'missing_character', meaning: 'Synthetic character loss',
+        impact: 'Synthetic character impact', correction: 'Restore the character fact' };
+    const mixedMissing = review.map((entry, index) => index === 0
+        ? { ...entry, class: 'mixed', status: 'missing' } : entry);
+    await assert.rejects(run({ valid: false, issues: [missing, issue], review: mixedMissing }), error =>
+        error.code === 'SUMMARY_VALIDATION_FAILED' && error.issues.length === 2);
+    const mixedRetained = review.map((entry, index) => index === 0
+        ? { ...entry, class: 'mixed', status: 'retained_episode' } : entry);
+    await assert.rejects(run({ valid: false, issues: [missing, issue], review: mixedRetained }), error =>
+        error.code === 'SUMMARY_VALIDATION_FAILED' && error.issues.length === 2);
+});
+
+test('Optimize rejects ambiguous Relationships labels instead of losing their values', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content.replace('- Relationships=\n  - Kai= trust=low',
+        '- Relationships= Kai= trust=low');
+    const proposal = { content: state.previousSummary.content, warnings: [],
+        coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+    assert.doesNotThrow(() => validateSummaryContent(state.previousSummary.content, state.output));
+    assert.throws(() => validateSummaryContent(state.previousSummary.content, state.output, [], 'optimize'),
+        /invalid npc_update format/);
+    assert.throws(() => validationMessages(state, proposal), /Ambiguous Relationships section/);
+    await assert.rejects(optimizeDraft(state, {}, null, async () => {
+        throw Error('Ambiguous input must not reach the model.');
+    }), /Ambiguous Relationships section/);
+});
+
+test('reviewed structure permits episode relationship omission but not character removal', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content.replace('trust=low', 'role=partner; trust=low');
+    const original = state.previousSummary.content;
+    const draft = { content: original.replace('; trust=low', ''), warnings: [],
+        coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+    const input = JSON.parse(validationMessages(state, draft)[1].content);
+    const review = input.reviewPlan.map(field => ({ id: field.id, class: 'character', status: 'preserved' }));
+    const run = answer => validateOptimization(state, draft, {}, null, async () => JSON.stringify(answer));
+    await assert.rejects(run({ valid: true, issues: [], review }), /Relationship property set changed/);
+    const trustId = input.reviewPlan.find(field => field.property === 'trust').id;
+    const episodeReview = review.map(entry => entry.id === trustId
+        ? { ...entry, class: 'episode', status: 'omitted' } : entry);
+    await run({ valid: true, issues: [], review: episodeReview });
+});
+
+test('ambiguous duplicate section removals fail closed instead of shifting identity', async () => {
+    for (const removed of [1, 2]) {
+        const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+        const goals = ['- Goals= Synthetic episode one.', '- Goals= Synthetic lasting goal two.',
+            '- Goals= Synthetic lasting goal three.'];
+        state.previousSummary.content = state.previousSummary.content
+            .replace('- Goals= Find shelter. Find shelter.', goals.join('\n'));
+        const proposal = { content: state.previousSummary.content.replace(goals[removed - 1] + '\n', ''),
+            warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+        const input = JSON.parse(validationMessages(state, proposal)[1].content);
+        const review = input.reviewPlan.map(field => ({
+            id: field.id,
+            class: field.label === 'Goals' && field.occurrence === removed ? 'episode' : 'character',
+            status: field.label === 'Goals' && field.occurrence === removed ? 'omitted' : 'preserved',
+        }));
+        await assert.rejects(validateOptimization(state, proposal, {}, null,
+            async () => JSON.stringify({ valid: true, issues: [], review })),
+        /Ambiguous duplicate section change/);
+    }
+});
+
+test('unambiguous duplicate character consolidation remains available', async () => {
+    for (const removed of [1, 2]) {
+        const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+        const goals = ['- Goals= Synthetic lasting goal one.', '- Goals= Synthetic lasting goal two.',
+            '- Goals= Synthetic lasting goal three.'];
+        state.previousSummary.content = state.previousSummary.content
+            .replace('- Goals= Find shelter. Find shelter.', goals.join('\n'));
+        const proposal = { content: state.previousSummary.content.replace(goals[removed - 1] + '\n', ''),
+            warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+        const input = JSON.parse(validationMessages(state, proposal)[1].content);
+        const review = input.reviewPlan.map(field => ({ id: field.id, class: 'character', status: 'preserved' }));
+        await validateOptimization(state, proposal, {}, null,
+            async () => JSON.stringify({ valid: true, issues: [], review }));
+    }
+});
+
+test('duplicate episode omission fails closed when a renumbered survivor remains', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    const goals = ['- Goals= Synthetic episode one.', '- Goals= Synthetic episode two.'];
+    state.previousSummary.content = state.previousSummary.content
+        .replace('- Goals= Find shelter. Find shelter.', goals.join('\n'));
+    const proposal = { content: state.previousSummary.content.replace(goals[0] + '\n', ''),
+        warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+    const input = JSON.parse(validationMessages(state, proposal)[1].content);
+    const review = input.reviewPlan.map(field => ({ id: field.id,
+        class: field.label === 'Goals' ? 'episode' : 'character',
+        status: field.label === 'Goals' ? 'omitted' : 'preserved' }));
+    await assert.rejects(validateOptimization(state, proposal, {}, null,
+        async () => JSON.stringify({ valid: true, issues: [], review })), /retained despite omitted review/);
+});
+
+test('an omitted duplicate cannot survive while character meaning is relocated', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content.replace('- Goals= Find shelter. Find shelter.',
+        '- Goals= Synthetic episode.\n- Goals= Synthetic character goal.\n- Beliefs= Synthetic existing belief.');
+    const proposal = { content: state.previousSummary.content
+        .replace('- Goals= Synthetic character goal.\n', '')
+        .replace('- Beliefs= Synthetic existing belief.',
+            '- Beliefs= Synthetic existing belief. Synthetic character goal.'),
+        warnings: [], coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] };
+    const input = JSON.parse(validationMessages(state, proposal)[1].content);
+    const review = input.reviewPlan.map(field => ({
+        id: field.id,
+        class: field.label === 'Goals' && field.occurrence === 1 ? 'episode' : 'character',
+        status: field.label === 'Goals' && field.occurrence === 1 ? 'omitted' : 'preserved',
+    }));
+    await assert.rejects(validateOptimization(state, proposal, {}, null,
+        async () => JSON.stringify({ valid: true, issues: [], review })),
+    /Ambiguous duplicate section change/);
+});
+
+test('optimization rejects relationship roles longer than three words', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content
+        .replace('trust=low', 'role=partner lover confidant ally; trust=low');
+    const request = async () => JSON.stringify({ content: state.previousSummary.content, warnings: [],
+        coverage: [{ id: state.coverageIds[0], disposition: 'preserved', reason: '' }] });
+    await assert.rejects(optimizeDraft(state, {}, null, request), /role exceeds three words/);
 });
 
 test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
@@ -387,7 +551,15 @@ test('manual review binds the exact failed draft and keeps local safeguards mand
     const { args, stored } = setup(data, [item]);
     await assert.rejects(applyOptimizations(args), /Unverified/);
     assert.throws(() => confirmManualReview({ ...item }, () => true));
-    assert.equal(confirmManualReview(item, () => false), false);
+    let reviewPrompt = '';
+    assert.equal(confirmManualReview(item, text => { reviewPrompt = text; return false; }), false);
+    assert.match(reviewPrompt, /every lasting character fact, development, current relationship meaning/);
+    assert.match(reviewPrompt, /condition, qualifier and unresolved tension is preserved/);
+    assert.match(reviewPrompt, /no weakened conditions or false attribution/);
+    assert.match(reviewPrompt, /no facts, motives, habits or closure were invented/);
+    assert.match(reviewPrompt, /no unsupported generalizations or additions were introduced/);
+    assert.match(reviewPrompt, /no new contradictions were introduced/);
+    assert.match(reviewPrompt, /only nonqualifying episode detail was omitted/);
     await assert.rejects(applyOptimizations(args), /Unverified/);
     assert.equal(confirmManualReview(item, () => true), true);
     await assert.rejects(applyOptimizations({ ...args, selected: [item, other] }), /Unverified/);

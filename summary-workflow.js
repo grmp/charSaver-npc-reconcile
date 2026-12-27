@@ -215,7 +215,7 @@ export async function applySummary({ batch, name, state, content, template, data
     ensure(await hash(state) === batch.evidenceMark && await hash(content) === batch.contentHash
         && await hash(activationValues(template.entry)) === batch.templateHash,
     'Summary evidence or activation template changed. Generate and approve again.');
-    validateSummaryContent(content, state.output, state.winners);
+    validateSummaryContent(content, state.output, state.winners, state.operation);
     let expected = structuredClone(data);
     for (const item of batch.items)
         ensure(item.operation === 'disable' && item.status === 'pending' && expected.entries[item.uid]?.disable === false
@@ -421,7 +421,8 @@ export async function summaryContinuation(batch, data, draft) {
     const rows = [...group.summaries, ...group.rows];
     ensure(canonical(rows.map(row => row.entry.uid)) === canonical(sources.map(source => source.uid)));
     const state = await approvedState(group, batch);
-    validateSummaryContent(content, state.output, state.winners);
+    validateSummaryContent(content, state.output, state.winners,
+        batch.optimize ? 'optimize' : state.operation);
     const template = activationTemplate(group, state, batch.activationOverride, batch.placement ?? null);
     const values = validateActivation(template.entry);
     ensure(template.uid === batch.templateUid && await hash(values) === batch.templateHash);
@@ -463,7 +464,8 @@ export async function replacementPlan(batch, data, draft) {
     ensure(canonical(rows.map(row => row.entry.uid)) === canonical(sources.map(source => source.uid)),
         'The active sources changed. Check World Info.');
     const state = await approvedState(group, batch);
-    validateSummaryContent(content, state.output, state.winners);
+    validateSummaryContent(content, state.output, state.winners,
+        batch.optimize ? 'optimize' : state.operation);
     const template = activationTemplate(group, state, batch.activationOverride, batch.placement ?? null);
     ensure(template.uid === batch.templateUid && await hash(validateActivation(template.entry)) === batch.templateHash,
         'The approved activation settings changed.');

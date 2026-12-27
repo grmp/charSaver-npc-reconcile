@@ -1,5 +1,5 @@
 import { analyze, canonical } from './analysis.js';
-import { editedOptimization, optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
+import { editedOptimization, optimizationStructureChanges, optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
 import { activationTemplate, applySummary, createSummaryBatch, summaryScanProblem,
     unresolvedSummaryBatches } from './summary-workflow.js';
 import { ensure } from './workflow.js';
@@ -13,7 +13,7 @@ function prepare(group, limit) {
     ensure(group.summaries.length === 1, 'Multiple active summaries');
     const row = group.summaries[0], { uid, content } = row.entry;
     const output = { name: group.name, timestamp: row.blocks[0].timestamp };
-    validateSummaryContent(content, output);
+    validateSummaryContent(content, output, [], 'optimize');
     const state = { operation: 'optimize', npc: group.name, output, updates: [],
         previousSummary: { uid, content, timestamp: output.timestamp }, coverageIds: ['summary:' + uid] };
     ensure(JSON.stringify(state).length <= limit, 'Summary exceeds input limit');
@@ -43,10 +43,11 @@ const checked = new WeakMap();
 const manualApprovals = new WeakSet();
 
 export function confirmManualReview(item, ask) {
-    ensure(checked.has(item) && item.reviewRequired, 'Manual review unavailable.');
+    ensure(checked.has(item) && item.reviewRequired && !item.structureChanges?.changed, 'Manual review unavailable.');
     if (!ask('UID ' + item.uid + ' · ' + item.name + '\n' + item.reason
-        + '\n\nIndependent validation did not pass. This replacement could lose information.'
-        + ' Have you compared both versions and verified that all details are preserved?'
+        + '\n\nIndependent validation did not pass. This replacement could lose character-relevant meaning or development, weaken conditions or attribution, retain episode material, or introduce unsupported or contradictory content.'
+        + ' Have you compared both versions and verified that every lasting character fact, development, current relationship meaning, goal, preference, belief, boundary, condition, qualifier and unresolved tension is preserved, with no weakened conditions or false attribution?'
+        + ' Also verify that no facts, motives, habits or closure were invented, no unsupported generalizations or additions were introduced, no new contradictions were introduced, and only nonqualifying episode detail was omitted?'
         + ' Confirm to select this draft for final approval.')) return false;
     manualApprovals.add(item);
     return true;
@@ -101,13 +102,14 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         await checkContext();
         if (!proposal) continue;
         const { content } = proposal;
+        const structureChanges = optimizationStructureChanges(row.state, proposal);
         try { counts = savings(before, counter.count(content)); }
         catch {
             counter.check();
             results.push({ ...row, before, content, reason: 'Draft token count unavailable' });
             continue;
         }
-        const item = { ...row, ...counts, content, edited };
+        const item = { ...row, ...counts, content, edited, structureChanges };
         progress(row, 'Validating');
         try {
             await validateOptimization(row.state, proposal, config, signal, request);
@@ -118,7 +120,13 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             signal.throwIfAborted();
             if (error?.name === 'AbortError') throw error;
             if (edited) {
-                results.push({ ...item, reason: validationReason(error) });
+                results.push({ ...item, reason: validationReason(error)
+                    + (structureChanges.changed ? ' Structure changes require successful independent validation.' : '') });
+                continue;
+            }
+            if (structureChanges.changed) {
+                results.push(Object.freeze({ ...item, reason: validationReason(error)
+                    + ' Structure changes require successful independent validation.' }));
                 continue;
             }
             const pending = Object.freeze({ ...item, reviewRequired: true, reason: validationReason(error) });
@@ -132,12 +140,13 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
 
 function preflight(scan, item, counter, limit) {
     ensure(checked.get(item) === counter && (item.validated || manuallyReviewed(item)), 'Unverified optimization.');
+    ensure(!item.structureChanges?.changed || item.validated, 'Structure changes require successful independent validation.');
     const problem = summaryScanProblem(scan, item.name);
     ensure(!problem, problem);
     const group = scan.groups.find(g => g.name === item.name);
     ensure(group && canonical(group.summaries[0]?.entry) === item.fingerprint, 'Original summary changed.');
     const prepared = prepare(group, limit);
-    validateSummaryContent(item.content, prepared.state.output);
+    validateSummaryContent(item.content, prepared.state.output, [], 'optimize');
     ensure(counter.count(item.original) === item.before && counter.count(item.content) === item.after, 'Token counts changed. Run Optimize again.');
     return prepared;
 }
