@@ -516,6 +516,15 @@ test('full summary lifecycle uses two mocked requests, verified copy-on-write an
     await until(() => find('NPC summaries'));
     find('NPC summaries').onclick();
     await until(() => find('Optimize'));
+    find('Optimize Dara · UID 20').onclick();
+    await until(() => find('Back to summaries'));
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(messages => JSON.parse(messages[1].content).state.previousSummary.uid === 20));
+    assert.match(confirmations.at(-1), /UID 20.*Optimize 1 of 2.*Up to 2/s);
+    assert.equal(writes.length, before);
+    requests.length = 0;
+    find('Back to summaries').onclick();
+    await until(() => find('Optimize'));
     find('Optimize').onclick();
     await until(() => find('Apply selected'));
     assert.equal(requests.length, 4);

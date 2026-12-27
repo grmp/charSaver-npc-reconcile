@@ -262,6 +262,14 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             el(section, 'h3', 'Optimize active summaries');
             el(section, 'p', count + ' active · Validated drafts saving at least 15% are preselected. Updates stay unchanged.', 'nr-help');
             button(section, 'Optimize', () => choose('optimize')).disabled = !summaryConfigured || Boolean(writeBlocked);
+            const individual = el(section, 'details');
+            el(individual, 'summary', 'Optimize one NPC');
+            for (const group of scan.groups) {
+                if (group.summaries.length !== 1) continue;
+                const uid = group.summaries[0].entry.uid;
+                button(individual, 'Optimize ' + group.name + ' · UID ' + uid,
+                    () => choose({ type: 'optimizeOne', uid })).disabled = !summaryConfigured || Boolean(writeBlocked);
+            }
         }
         el(section, 'h3', 'Combine updates by NPC');
         el(section, 'p', 'Applying a summary replaces all active updates for that NPC, including protected updates and any previous summary. The originals are deactivated, never deleted.', 'nr-help');

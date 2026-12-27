@@ -826,11 +826,13 @@ function start() {
             io.beforeDispatch = () => ensure(!task.stopAfterCurrent, 'Stopped. Check history for verified changes.');
             return io;
         }
-        async function runOptimize() {
+        async function runOptimize(selection) {
             ensure(summaryConfigured() && !blockedReason, 'Optimize unavailable. Check connection and History.');
             await task.check();
             const limit = settings.summaryInputLimit;
-            const rows = optimizationRows(analyze(task.data, settings.recent), limit);
+            const all = optimizationRows(analyze(task.data, settings.recent), limit);
+            const rows = selection ? all.filter(row => row.uid === selection.uid) : all;
+            ensure(!selection || rows.length === 1, 'Summary selection changed. Scan again.');
             const candidates = rows.filter(row => !row.reason);
             if (!candidates.length) {
                 optimization = { rows, counter: { name: 'unavailable' } };
@@ -844,7 +846,8 @@ function start() {
                 return;
             }
             const profile = availableProfiles.find(p => p.id === settings.summaryProfile);
-            if (!confirm(scopeLabel(scope) + '\nOptimize ' + candidates.length + ' of ' + rows.length
+            const target = selection ? '\n' + rows[0].name + ' · UID ' + selection.uid : '';
+            if (!confirm(scopeLabel(scope) + target + '\nOptimize ' + candidates.length + ' of ' + all.length
                 + ' active summaries with ' + profile.name + '? Up to ' + candidates.length * 2
                 + ' paid model requests. Only each individual summary is sent. Tokenizer: ' + counter.name
                 + '. No changes until you confirm the selection.')) return;
@@ -1029,6 +1032,7 @@ function start() {
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
+                if (choice?.type === 'optimizeOne') { await runOptimize(choice); continue; }
                 if (choice === 'optimize') { await runOptimize(); continue; }
                 if (choice === 'discardOptimizations') { optimization = null; continue; }
                 if (choice?.type === 'applyOptimizations') {
