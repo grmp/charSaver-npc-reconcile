@@ -72,6 +72,27 @@ test('optimization prompts prioritize aggressive deduplication and compression',
     }
 });
 
+test('both Optimize writers and the validator distinguish protected changes and terms from illustrative evidence', () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    const short = generationMessages(state)[0].content;
+    state.previousSummary.content = state.previousSummary.content.replace('Find shelter.', 'Walk past the gate. '.repeat(300));
+    const [writer, packet] = generationMessages(state);
+    assert.equal(JSON.parse(packet.content).task, 'extract_memory');
+    const validator = validationMessages(state, { warnings: [] })[0].content;
+    for (const prompt of [short, writer.content, validator]) {
+        assert.match(prompt, /prior stance, decisive cause, changed stance/);
+        assert.match(prompt, /lasting guilt, softened defenses/);
+        assert.match(prompt, /who knows a consequential secret/);
+        assert.match(prompt, /third-party finances and biographies by default/);
+        assert.match(prompt, /exact conditional loan terms/);
+        assert.match(prompt, /Omit the fleet inventory/);
+    }
+    assert.match(validator, /accept the absence of shipyard names/);
+    assert.match(validator, /makes the conditional promise unconditional/);
+    assert.match(validator, /Do not mix disposable evidence into a valid correction/);
+    assert.match(validator, /Report unresolved material uncertainty/);
+});
+
 test('long Optimize sources get a soft writing goal without biasing validation', () => {
     const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
     state.previousSummary.content = state.previousSummary.content.replace('Find shelter.', 'Walk past the gate. '.repeat(200));
