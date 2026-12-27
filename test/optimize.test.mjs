@@ -5,7 +5,7 @@ import { exactTokenizer } from '../host.js';
 import { confirmManualReview, optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
 import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
 import { renderOptimizations } from '../review.js';
-import { generationMessages, validationMessages } from '../summary.js';
+import { generationMessages, validationMessages, optimizeDraft } from '../summary.js';
 
 const block = (name, minute = 1) => '<npc_update name="' + name + '" timestamp="2025-01-01T10:0' + minute + '">\n'
     + '- Goals= Find shelter. Find shelter.\n- Relationships=\n  - Kai= trust=low\n</npc_update>';
@@ -99,6 +99,27 @@ test('Optimize groups repeated labels and guides long fields without duplicating
     const validation = validationMessages(state, {});
     assert.doesNotMatch(validation[1].content, /writingPlan|suggestedWords/);
     assert.match(validation[0].content, /Reject lost exclusivity/);
+});
+
+test('long Optimize groups evidence, binds values by ID and rejects unsafe reconstruction', async () => {
+    const { state } = optimizationRows(analyze(fixture(), 0), limit).find(item => item.state);
+    state.previousSummary.content = state.previousSummary.content
+        .replace('Find shelter. Find shelter.', 'Find shelter.\n- Goals= ' + 'Survey the ridge. '.repeat(400))
+        .replace('trust=low', 'trust=low; conflict=' + 'Disputed the route. '.repeat(45));
+    const input = JSON.parse(generationMessages(state)[1].content);
+    assert.deepEqual(input.requestedIds, ['F0', 'F2']);
+    assert.equal(input.fields[0].evidence.length, 2);
+    const run = (values, warnings = []) => optimizeDraft(state, {}, null, async () => JSON.stringify({ values, warnings }));
+    const pairs = [['F2', 'route disputed'], ['F0', 'Find shelter and survey the ridge.']];
+    const draft = await run(pairs);
+    assert.match(draft.content, /- Goals= Find shelter and survey the ridge\.\n- Relationships=\n  - Kai= trust=low; conflict=route disputed/);
+    assert.equal(draft.coverage[0].disposition, 'preserved');
+    assert.ok(draft.content.length < state.previousSummary.content.length / 2);
+    for (const values of [pairs.slice(1), [...pairs, pairs[0]], [...pairs, ['F1', 'high']],
+        [['F2', 'quiet; trust=high'], pairs[1]], [pairs[0], ['F0', 'safe\n- Goals= extra']]])
+        await assert.rejects(run(values), /Invalid optimization fields/);
+    await assert.rejects(run(pairs, ['uncertain']), /uncertainty/);
+    assert.deepEqual(JSON.parse(validationMessages(state, draft)[1].content).state, state);
 });
 
 test('exact ID counting refuses estimates, failed round trips and tokenizer changes', () => {
