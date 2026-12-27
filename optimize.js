@@ -116,8 +116,8 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         const item = { ...row, ...counts, content, edited, structureChanges };
         progress(row, 'Validating');
         try {
-            await validateOptimization(row.state, proposal, config, signal, request);
-            const approved = Object.freeze({ ...item, validated: true });
+            const checks = await validateOptimization(row.state, proposal, config, signal, request);
+            const approved = Object.freeze({ ...item, checks, validated: true });
             checked.set(approved, counter);
             results.push(approved);
         } catch (error) {
@@ -125,7 +125,8 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             if (error?.name === 'AbortError') throw error;
             const reason = validationReason(error) + (structureChanges.changed
                 ? ' Structure changes are present and are included in the required manual override.' : '');
-            const pending = Object.freeze({ ...item, reviewRequired: true, reason });
+            const pending = Object.freeze({ ...item, reviewRequired: true, reason,
+                findings: error.code === 'SUMMARY_VALIDATION_FAILED' ? error.findings : undefined });
             checked.set(pending, counter);
             results.push(pending);
         }

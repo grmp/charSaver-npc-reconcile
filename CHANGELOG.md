@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Open review on searchable character cards with direct actions, scoped selection, status filters and sorting. Move migration, export and diagnostics behind secondary controls.
+- Compare highlighted memory lines, edit and independently revalidate drafts in place. Show source-linked validation findings when available.
+- Draft and approve summaries for multiple characters with separate evidence checks, verified saves and history per character.
+- Group recovery by character and offer explicit confirmation for verified matching optimizations. Recognize verified, acknowledged replacement links without restoring Undo.
+
 - Handle missing placement fields and null System roles during migration using SillyTavern defaults, without unnecessary role writes or text-coercion failures.
 - Add configurable complete prompt placement for new charSaver entries and Reconcile summaries: order, depth, position, At Depth role and Outlet name, plus an explicitly confirmed, per-field-verified migration mode for existing update entries with a visible verified-progress bar.
 - Keep summary review open after Apply with a fresh scan and journal, add staged indeterminate progress and provider post-response reasoning display, and show detailed generation uncertainty and validation errors persistently without relaxing write blocks.

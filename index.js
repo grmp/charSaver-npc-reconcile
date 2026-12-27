@@ -9,7 +9,7 @@ import { activationConflictFields, activationTemplate, activationValues, applySu
 import { apply, assessmentMark, carryDecisions, createBatch, delay, eligible, emptyAssessment, ensure, evaluate, Gate, lockChat, chatScanDecision, needsAutomaticAssessment, parseAssessment, pruneAssessment, recordAssessment, restorable, selectionRequestLimit, selectionSets, serializeAssessment, settleSelection } from './workflow.js';
 
 import { applyOptimizations, assessOptimizations, manuallyReviewed, optimizationRows } from './optimize.js';
-import { button, el, renderOptimizations, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummaryProposal } from './review.js';
+import { button, el, renderOptimizations, renderSummaryRecovery, renderReview, renderSummaryRetry, renderSummarySet, renderSummaryProposal } from './review.js';
 
 const context = () => SillyTavern.getContext();
 const gate = new Gate();
@@ -104,10 +104,10 @@ function start() {
     }
     selector.onchange = refresh;
     heading.addEventListener('click', refresh);
-    el(overview, 'p', 'Scan locally, check candidates with the assessment model, then choose what to deactivate. Chat stays locked during review.', 'nr-help');
+    el(overview, 'p', 'Review character memories locally. Chat pauses while you review.', 'nr-help');
     const launch = el(overview, 'div', '', 'nr-actions');
-    const scanButton = button(launch, 'Scan now', () => manual(false), 'nr-primary');
-    const historyButton = button(launch, 'Reconciliation history', () => manual(true));
+    const scanButton = button(launch, 'Review memories', () => manual(false), 'nr-primary');
+    const historyButton = button(launch, 'Memory history', () => manual(true));
     refresh();
     const status = el(body, 'div', '', 'nr-help');
     status.setAttribute('role','status');
@@ -174,7 +174,7 @@ function start() {
     choiceField(placementManager, 'Prompt position', 'entryPosition', positionNames);
     choiceField(placementManager, 'At Depth role', 'entryRole', roleNames);
     field(placementManager, 'entryOutletName', 'Outlet name', 'text');
-    el(placementManager, 'p', 'New summaries use this complete placement. Role applies only to At Depth; Outlet name applies only to Outlet. To migrate existing update entries, open Scan now and choose Migrate all update entries. Migration requires confirmation and changes only applicable placement fields.', 'nr-help');
+    el(placementManager, 'p', 'New summaries use this complete placement. Role applies only to At Depth; Outlet name applies only to Outlet. To migrate existing update entries, open Review memories and choose Migrate all update entries. Migration requires confirmation and changes only applicable placement fields.', 'nr-help');
     field(manager, 'endpoint', 'Endpoint', 'url');
     field(manager, 'model', 'Model', 'text');
     field(manager, 'timeout', 'Timeout (seconds)', 'number', 1, 600);
@@ -347,7 +347,7 @@ function start() {
                 task.guard();
                 if (recoveryPending(scope.book, task.data)) {
                     cached = null;
-                    status.textContent = 'Assessment paused. Open Reconciliation history to review the previous summary save.';
+                    status.textContent = 'Assessment paused. Open Memory history to review the previous summary save.';
                     return;
                 }
                 const fingerprint = await hash(task.data);
@@ -373,7 +373,7 @@ function start() {
                 const candidates = scan.groups.reduce((n, group) => n + group.candidates.length, 0);
                 if (candidates && noticeFingerprint + ':' + candidates !== lastNotice) {
                     lastNotice = noticeFingerprint + ':' + candidates;
-                    notify(candidates + ' structural candidates. Open Scan now to review.');
+                    notify(candidates + ' structural candidates. Open Review memories to review.');
                 }
                 const invalid = invalidScopes(scan);
                 const invalidNotice = [
@@ -382,7 +382,7 @@ function start() {
                     invalid.group.length ? 'Unresolved entries (UID ' + invalid.group.map(row => row.entry.uid).join(', ')
                         + ') protect only their identified NPC groups' : '',
                 ].filter(Boolean).join(' · ');
-                status.textContent = invalidNotice ? invalidNotice + '. Open Scan now to review.'
+                status.textContent = invalidNotice ? invalidNotice + '. Open Review memories to review.'
                     : candidates ? candidates + ' pending structural candidates' : '';
             });
         } catch (error) { if (error.name !== 'AbortError') status.textContent = 'Scan unavailable. Check selection and connection.'; }
@@ -413,7 +413,7 @@ function start() {
                             label.textContent = 'Stopping after verification…';
                         } else task.controller.abort();
                     };
-                    button(header, 'Close / cancel', cancelTask);
+                    task.closeButton = button(header, 'Close', cancelTask);
                     el(header, 'small', 'NPC Reconcile · Chat locked');
                     dialog.setAttribute('aria-label','NPC Reconcile');
                     el(header, 'div', scopeLabel(scope), 'nr-scope');
@@ -449,8 +449,8 @@ function start() {
                     const capable = Boolean(coordinated && log && navigator.locks
                         && context().SlashCommandParser?.commands?.setentryfield?.callback && document.querySelector('#send_textarea'));
                     const unresolved = unresolvedSummaryBatches(log?.history || [], scope.book, task.data);
-                    const blockedReason = unresolved.length ? 'Unresolved summary batch ' + unresolved.at(-1).id
-                        + '. Review the previous save in History before assessment.' : '';
+                    const blockedReason = unresolved.length ? 'Check ' + unresolved.length
+                        + (unresolved.length === 1 ? ' unfinished save' : ' unfinished saves') + ' in History before making changes.' : '';
                     const writable = capable && !unresolved.length;
                     const summaryWritable = Boolean(writable && context().SlashCommandParser?.commands?.createentry?.callback);
                     let current = { task, scan, log, writable, summaryWritable, historyWritable: capable,
@@ -489,7 +489,8 @@ function start() {
                                     historyWritable: capable, blockedReason: '', historyMode: false,
                                     main, footer, steps, label, progress,
                                     activity, activityStatus, reasoningDetails, reasoningText,
-                                    initialNotice: 'Summary compaction complete · UID ' + applied.uid };
+                                    initialNotice: applied.count > 1 ? applied.count + ' summaries saved. Undo is available in History.'
+                                        : applied.name + ' · Summary saved. Check History for Undo.' };
                                 continue;
                             }
                             resolutionRequired = true;
@@ -529,7 +530,8 @@ function start() {
         reasoningDetails, reasoningText, initialNotice = '' }) {
         const { scope, controller, data } = task;
         const signal = controller.signal;
-        let summaryMode = Boolean(initialNotice), optimization = null;
+        let summaryMode = true, optimization = null, drafts = null;
+        const characters = {};
         let notice = initialNotice, proposal = null, pendingDraft = null, reasoningLogs = [];
         const stageNames = { generate: 'Generate', validate: 'Validate', repair: 'Repair', revise: 'Revise' };
         const resetActivity = () => {
@@ -540,13 +542,13 @@ function start() {
             reasoningLogs = [];
         };
         let lastThinking = '';
-        const displayThinking = (base, reasoning, live) => {
+        const displayThinking = (base, reasoning) => {
             // Answer tokens often repeat the same cumulative reasoning snapshot.
             if (!reasoning || reasoning === lastThinking || !reasoning.trim()) return;
             lastThinking = reasoning;
             const text = [...reasoningLogs, base + '\n' + reasoning].join('\n\n');
             const follow = reasoningText.scrollHeight - reasoningText.clientHeight - reasoningText.scrollTop < 24;
-            if (reasoningDetails.hidden) reasoningDetails.open = live;
+            if (reasoningDetails.hidden) reasoningDetails.open = false;
             reasoningDetails.hidden = false;
             reasoningText.textContent = text;
             if (follow && reasoningDetails.open) reasoningText.scrollTop = reasoningText.scrollHeight;
@@ -559,7 +561,7 @@ function start() {
                 activityStatus.textContent = event.characters
                     ? 'Receiving response · ' + event.characters + ' characters'
                     : event.reasoning ? 'Thinking…' : 'Waiting for model output…';
-                displayThinking(base, event.reasoning, true);
+                displayThinking(base, event.reasoning);
                 return;
             }
             if (event.status === 'running') {
@@ -580,19 +582,17 @@ function start() {
             progress.hidden = false;
             progress.max = event.maxRequests;
             progress.value = event.request;
-            const meta = [Number.isFinite(event.ms) ? event.ms + ' ms' : '',
-                event.usage ? 'tokens ' + event.usage.join('/') : ''].filter(Boolean).join(' · ');
-            activityStatus.textContent = base + ' · complete' + (meta ? ' · ' + meta : '');
+            activityStatus.textContent = base + ' · complete';
             label.textContent = activityStatus.textContent + ' · ' + npc;
             if (event.reasoning?.trim()) {
-                displayThinking(base, event.reasoning, false);
+                displayThinking(base, event.reasoning);
                 reasoningLogs.push(base + '\n' + event.reasoning);
             }
         };
         function step(current) {
             steps.replaceChildren();
             if (historyMode) return;
-            if (summaryMode) current = proposal || optimization ? 2 : 1;
+            if (summaryMode) current = proposal || optimization || drafts ? 2 : 1;
             if (current === 3) {
                 el(steps,'span','✓ Local scan complete · No eligible entries','nr-done');
                 return;
@@ -605,7 +605,7 @@ function start() {
             });
         }
         const pending = () => scan.groups.map(g=>[g,g.candidates.filter(r=>!r.decision)]);
-        const selected = new Set();
+        const selected = new Set(writable ? scan.groups.flatMap(group => group.candidates.filter(eligible)) : []);
         const writeNotice = blockedReason ? ' · ' + blockedReason
             : writable ? '' : ' · Review only. Import monitoring, storage, lock or field command unavailable.';
         async function savedStateMatches() {
@@ -619,9 +619,11 @@ function start() {
         const reports = new Map();
         const action = () => new Promise(resolve => {
             if (signal.aborted) return resolve('close');
+            task.closeButton.textContent = 'Close';
             const stop = () => resolve('close');
             const choose = value => {
                 signal.removeEventListener('abort', stop);
+                task.closeButton.textContent = 'Stop';
                 resolve(value);
             };
             signal.addEventListener('abort', stop, { once: true });
@@ -630,7 +632,7 @@ function start() {
             progress.value = 0;
             progress.hidden = true;
             step(scan.groups.some(g=>g.candidates.some(eligible)) ? 2 : pending().some(([,rows])=>rows.length) ? 1 : 3);
-            label.textContent = 'Reconciliation history · Restore unchanged entries from a previous batch.' + writeNotice;
+            label.textContent = 'Memory history · Restore unchanged entries from a previous batch.' + writeNotice;
             if (historyMode) {
                 if (!log) el(main, 'p', 'History storage unavailable.');
                 const batches = log?.history.filter(b => b.book === scope.book).reverse() || [];
@@ -639,9 +641,30 @@ function start() {
                 if (unresolved.length) {
                     label.textContent = 'Summary recovery · Writes paused until you confirm the result.';
                     activity.hidden = true;
-                    for (const batch of [...unresolved].reverse())
-                        renderSummaryRecovery(main, batch, reports.get(batch), choose, data);
-                    button(footer, 'Check saved state again', () => choose('refreshHistory'), 'nr-primary');
+                    for (const batch of unresolved) {
+                        const report = reports.get(batch);
+                        if (!report) continue;
+                        const sources = batch.items.filter(i => i.operation === 'disable');
+                        const group = scan.groups.find(g => sources.length && sources.every(i =>
+                            [...g.rows, ...g.summaries].some(row => row.entry.uid === i.uid)));
+                        report.name = report.plan?.name || report.comparison?.name || group?.name;
+                    }
+                    const ordered = [...unresolved].reverse().sort((a,b) => {
+                        const first = reports.get(a), second = reports.get(b);
+                        return Number(!!first?.matchingOptimization) - Number(!!second?.matchingOptimization)
+                            || (first?.name || '').localeCompare(second?.name || '');
+                    });
+                    el(main, 'p', 'Compare the active memories with the originals. Mark a case as resolved only after verifying story coverage. This updates local history only.');
+                    const help = el(main, 'details');
+                    el(help, 'summary', 'How to inspect an entry in World Info');
+                    el(help, 'p', 'Reload to leave recovery. Open World Info, select “' + scope.book
+                        + '” and check the IDs under Technical details. Return to Memory history when finished.');
+                    for (const batch of ordered) renderSummaryRecovery(main, batch, reports.get(batch), choose, data);
+                    const matches = unresolved.filter(batch => reports.get(batch)?.matchingOptimization);
+                    if (historyWritable && matches.length)
+                        button(footer, 'Confirm matching optimizations (' + matches.length + ')',
+                            () => choose({ type: 'confirmOptimizations', matches }), 'nr-primary');
+                    button(footer, 'Check saved state again', () => choose('refreshHistory'), matches.length ? '' : 'nr-primary');
                     return;
                 }
                 const canUndo = b => b.kind === 'summary'
@@ -651,9 +674,13 @@ function start() {
                 if (last) button(footer, 'Undo last reconciliation', () => choose(last)).disabled
                     = !historyWritable || Boolean(blockedReason) || !canUndo(last);
                 for (const batch of batches) {
-                    el(main, 'h3', batch.time + ' · ' + batch.status);
-                    el(main, 'small', batch.id);
-                    for (const item of batch.items) el(main, 'div', 'UID ' + item.uid + ' · '
+                    const copy = scan.groups.find(g => g.summaries.some(s => s.entry.uid === batch.summaryUid));
+                    const title = batch.optimize ? 'Optimization' : batch.kind === 'summary' ? 'Summary' : 'Memory cleanup';
+                    el(main, 'h3', (copy ? copy.name + ' · ' : '') + title + ' · ' + batch.status);
+                    const details = el(main, 'details');
+                    el(details, 'summary', 'Technical details · ' + batch.time);
+                    el(details, 'small', batch.id);
+                    for (const item of batch.items) el(details, 'div', 'UID ' + item.uid + ' · '
                         + (item.operation || 'disable') + ' · ' + item.status + ' · ' + item.reason);
                     if (batch.kind === 'summary' && batch.status === 'complete'
                         && batch.items.some(i => i.status === 'changed externally'))
@@ -666,7 +693,10 @@ function start() {
                         () => choose(batch)).disabled = !historyWritable || Boolean(blockedReason)
                             || !canUndo(batch);
                 }
-                if (log && batches.length) button(footer, 'Export history', () => {
+                const more = el(footer, 'details');
+                el(more, 'summary', 'More options');
+                more.hidden = !log || !batches.length;
+                if (log && batches.length) button(more, 'Export history', () => {
                     const url = URL.createObjectURL(new Blob([exportHistory(log, scope.book)], { type: 'application/json' }));
                     const anchor = document.createElement('a');
                     anchor.href = url;
@@ -678,12 +708,15 @@ function start() {
                 return;
             }
             if (optimization) renderOptimizations({ main, footer, label, rows: optimization.rows,
-                tokenizer: optimization.counter.name, selection: optimization.selection, writable: summaryWritable, choose });
+                tokenizer: optimization.counter.name, selection: optimization.selection, writable: summaryWritable,
+                edits: optimization.edits, choose });
+            else if (drafts) renderSummarySet({main, footer, label, drafts, choose});
             else if (proposal) renderSummaryProposal({ main, footer, label, group: proposal.group,
-                state: proposal.state, result: proposal.result, template: proposal.template, choose });
+                state: proposal.state, result: proposal.result, template: proposal.template, choose,
+                edit: proposal.edit, failure: proposal.failure, onEdit: value => { proposal.edit = value; } });
             else if (pendingDraft) renderSummaryRetry({ main, footer, label, choose, ...pendingDraft });
             else renderReview({ scan, main, footer, label, selected, writable, choose, configured: configured(), usage, notice,
-                summaryMode, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
+                summaryMode, characters, summaryEnabled: true, summaryConfigured: summaryConfigured(), summaryWritable: Boolean(summaryWritable),
                 summaryInputLimit: settings.summaryInputLimit, writeBlocked: blockedReason, placement: placement() });
             notice = '';
         });
@@ -831,30 +864,38 @@ function start() {
             await task.check();
             const limit = settings.summaryInputLimit;
             const all = optimizationRows(analyze(task.data, settings.recent), limit);
-            const rows = selection ? all.filter(row => row.uid === selection.uid) : all;
-            ensure(!selection || rows.length === 1, 'Summary selection changed. Scan again.');
+            const ids = selection?.uids ?? (selection ? [selection.uid] : null);
+            const rows = ids ? all.filter(row => ids.includes(row.uid))
+                .sort((a,b) => ids.indexOf(a.uid) - ids.indexOf(b.uid)) : all;
+            ensure(!ids || rows.length === ids.length && rows.length, 'Summary selection changed. Scan again.');
+            const previous = optimization;
+            if (previous) {
+                previous.selection = selection.selected;
+                ensure(selection.editedText !== undefined && previous.rows.some(row => row.uid === selection.uid
+                    && row.fingerprint === rows[0].fingerprint), 'Draft source changed.');
+            }
             const candidates = rows.filter(row => !row.reason);
             if (!candidates.length) {
                 optimization = { rows, counter: { name: 'unavailable' } };
                 return;
             }
-            let counter;
-            try { counter = exactTokenizer(await import('../../../tokenizers.js')); }
+            let counter = previous?.counter;
+            try { counter ??= exactTokenizer(await import('../../../tokenizers.js')); }
             catch {
                 optimization = { counter: { name: 'unavailable' }, rows: rows.map(row => ({ ...row,
                     reason: row.reason || 'Select a SillyTavern tokenizer supporting exact encoding and decoding.' })) };
                 return;
             }
             const profile = availableProfiles.find(p => p.id === settings.summaryProfile);
-            const target = selection ? '\n' + rows[0].name + ' · UID ' + selection.uid : '';
+            const target = selection?.uids ? '\n' + candidates.map(row => row.name).join(', ')
+                : selection ? '\n' + rows[0].name + ' · UID ' + selection.uid : '';
             const edited = selection?.editedText !== undefined;
             if (edited) ensure(selection.editedText.trim() && selection.editedText.length <= limit, 'Check edited draft size.');
             if (edited ? !confirm(scopeLabel(scope) + target + '\nSend original and edited draft to ' + profile.name
                 + ' for one paid validation request? No changes will be applied.')
                 : !confirm(scopeLabel(scope) + target + '\nOptimize ' + candidates.length + ' of ' + all.length
                 + ' active summaries with ' + profile.name + '? Up to ' + candidates.length * 2
-                + ' paid model requests. Only each individual summary is sent. Tokenizer: ' + counter.name
-                + '. No changes until you confirm the selection.')) return;
+                + ' paid model requests. Only each individual summary is sent. No changes until you confirm the selection.')) return;
             const config = { service: await getProfileService(), profileId: profile.id,
                 maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false };
             progress.hidden = false;
@@ -862,21 +903,32 @@ function start() {
             progress.value = 0;
             const results = await assessOptimizations(rows, counter, config, signal, task.check, (row, stage) => {
                 if (stage === 'Counting') progress.value++;
-                label.textContent = 'Optimize ' + progress.value + '/' + progress.max + ' · ' + stage + ' · UID ' + row.uid;
+                label.textContent = 'Optimize ' + progress.value + '/' + progress.max + ' · ' + stage + ' · ' + row.name;
             }, requestProfile, selection?.editedText);
-            optimization = { rows: results, counter, limit };
+            if (previous) {
+                const [updated] = results;
+                if (!updated.content || !updated.validated && !updated.reviewRequired) {
+                    notify(updated.reason || 'Check the edited draft.');
+                    return;
+                }
+                previous.rows = previous.rows.map(row => row.uid === updated.uid ? updated : row);
+                previous.edits.delete(updated.uid);
+                if (updated.validated && updated.preselected) previous.selection.push(updated);
+            } else optimization = { rows: results, counter, limit, edits: new Map() };
         }
         async function saveOptimizations(selected) {
             ensure(summaryWritable && log && navigator.locks && selected.length
-                && selected.every(row => optimization.rows.includes(row) && (row.validated || manuallyReviewed(row))), 'Invalid selection.');
+                && selected.every(row => optimization.rows.includes(row) && !optimization.edits.has(row.uid) && (row.validated || manuallyReviewed(row))), 'Invalid selection.');
             const manual = selected.filter(manuallyReviewed).map(row => row.uid);
             const manualStructure = selected.filter(row => manuallyReviewed(row) && row.structureChanges?.changed)
                 .map(row => row.uid);
             if (!confirm(scopeLabel(scope) + '\nCreate and activate the selected replacements, then disable'
-                + ' each corresponding original summary? Activation settings are copied unchanged.\nOriginal UIDs: '
+                + ' each corresponding original summary? Activation settings are copied unchanged.\nCharacters: '
+                + selected.map(row => row.name).join(', ') + '\nOriginal UIDs: '
                 + selected.map(row => row.uid).join(', ')
                 + (manual.length ? '\nManually reviewed without successful independent validation · UIDs: ' + manual.join(', ') : '')
                 + (manualStructure.length ? '\nManual override includes structure changes · UIDs: ' + manualStructure.join(', ') : '')
+                + (optimization.rows.length > selected.length ? '\nUnselected drafts will be discarded.' : '')
                 + '\nEach completed replacement has its own Undo.'
                 + ' A failure stops subsequent writes. Confirm no other session is editing this book.')) return false;
             progress.hidden = false;
@@ -944,10 +996,64 @@ function start() {
             });
             return { type: 'summary-applied', name: plan.name, uid: saved.uid };
         }
-        async function applyProposal() {
-            ensure(proposal && log && summaryWritable && navigator.locks, 'Summary writes unavailable');
-            ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length,
-                'Resolve the unresolved summary batch in History before writing.');
+        async function combineSelected(names) {
+            ensure(summaryConfigured() && summaryWritable && !blockedReason && names.length
+                && new Set(names).size === names.length, 'Check your character selection.');
+            await task.check();
+            const current = analyze(data, settings.recent);
+            const queue = names.map(name => {
+                const group = summaryGroup(current, name);
+                const built = summaryEvidence(group, settings.summaryInputLimit);
+                ensure(!built.reason && group.rows.length && !group.tieGroups.some(t => t.conflicts.length),
+                    'Review conflicting sources individually.');
+                const template = activationTemplate(group, built.state, null, placement());
+                return { group, state: built.state, template };
+            });
+            const profile = availableProfiles.find(p => p.id === settings.summaryProfile);
+            if (!confirm('Combine updates for ' + names.join(', ') + ' with ' + profile.name + '? Up to ' + summaryRequestLimit(queue)
+                + ' paid requests. Each character is sent separately. No entries change until you approve.')) return;
+            const config = { service: await getProfileService(), profileId: settings.summaryProfile,
+                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false };
+            drafts = queue;
+            for (const [index, draft] of queue.entries()) {
+                await task.check();
+                resetActivity();
+                const stage = (index + 1) + '/' + queue.length + ' · ' + draft.group.name;
+                try {
+                    draft.result = await generateSummary(draft.state, config, signal, requestProfile, null,
+                        event => showSummaryProgress(event, stage));
+                } catch (error) {
+                    signal.throwIfAborted();
+                    if (error.name === 'AbortError') throw error;
+                    draft.failure = error.message;
+                }
+                await task.check();
+            }
+            resetActivity();
+        }
+        async function editSummary({group, value}) {
+            const draft = drafts ? drafts.find(d => d.group === group) : proposal;
+            ensure(draft?.result && draft.group === group && draft.edit === value && summaryWritable);
+            if (!confirm('Recheck ' + group.name + ' against the original memories? One paid validation request.')) return;
+            await task.check();
+            const config = { service: await getProfileService(), profileId: settings.summaryProfile,
+                maxTokens: settings.summaryTokens, timeout: settings.summaryTimeout, extractData: false };
+            const text = JSON.stringify({ content: value, coverage: draft.result.coverage,
+                warnings: draft.result.openThreads?.map(thread => thread.question) ?? [] });
+            try {
+                const result = await retrySummary(draft.state, { action: 'validate', draft: text }, config,
+                    signal, requestProfile, event => showSummaryProgress(event, group.name));
+                await task.check();
+                draft.result = result;
+                delete draft.edit;
+                delete draft.failure;
+            } catch (error) {
+                signal.throwIfAborted();
+                if (error.name === 'AbortError') throw error;
+                draft.failure = 'Check failed. ' + error.message;
+            }
+        }
+        function approvalText(proposal) {
             const { group, state, result, template, rawOverrides = [] } = proposal;
             const sourceUids = [...group.summaries, ...group.rows].map(row => row.entry.uid);
             const conflictFields = template.override ? activationConflictFields(group, template.placement ?? null) : [];
@@ -966,45 +1072,72 @@ function start() {
                 : 'Activation settings are copied from UID ' + template.uid + '.';
             const placementText = template.placement ? ' New summary placement: '
                 + describePlacement(template.placement) + '.' : '';
-            const text = 'Create and activate a validated summary, then deactivate the previous summary and all listed sources? '
-                + activationText + placementText + ' Estimated new summary size ~'
+            const text = activationText + placementText + ' Estimated new summary size ~'
                 + Math.ceil(result.content.length / 4) + ' tokens.' + overrideText + rawText + winnerNotice(state);
-            if (!confirm(scopeLabel(scope) + '\n' + text + '\nSource UIDs ' + sourceUids.join(', ')
+            return group.name + ' · ' + text + '\nSource UIDs ' + sourceUids.join(', ');
+        }
+        function prepareSummary(proposal, currentScan) {
+            const { group, state, template, rawOverrides = [] } = proposal;
+            const current = summaryGroup(currentScan, group.name);
+            const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides, state.winners);
+            ensure(!rebuilt.reason, rebuilt.reason || 'Summary evidence unavailable');
+            ensure(canonical(rebuilt.rawOverrides ?? []) === canonical(rawOverrides),
+                'Summary raw override changed. Generate and approve again.');
+            ensure(rebuilt.state && canonical(rebuilt.state) === canonical(state),
+                'Summary evidence changed. Generate and approve again.');
+            const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null, placement());
+            ensure(currentTemplate.uid === template.uid
+                && canonical(activationValues(currentTemplate.entry)) === canonical(activationValues(template.entry))
+                && canonical(currentTemplate.policy ?? null) === canonical(template.policy ?? null)
+                && canonical(currentTemplate.placement ?? null) === canonical(template.placement ?? null)
+                && canonical(currentTemplate.override ?? null) === canonical(template.override ?? null),
+            'Summary activation template changed. Generate and approve again.');
+            return { current, rebuilt, currentTemplate };
+        }
+        async function applyProposal(chosen = [proposal]) {
+            ensure(chosen.length && log && summaryWritable && navigator.locks
+                && new Set(chosen.map(d => d.group.name)).size === chosen.length
+                && chosen.every(d => d.result && d.edit === undefined && (drafts ? drafts.includes(d) : d === proposal)),
+                'Only checked drafts can be saved.');
+            ensure(!unresolvedSummaryBatches(log.history, scope.book, task.data).length,
+                'Resolve the unresolved summary batch in History before writing.');
+            if (!confirm(scopeLabel(scope) + '\nCreate and activate the checked summaries, then deactivate their previous summaries and all listed sources?'
+                + '\n' + chosen.map(approvalText).join('\n\n')
+                + (drafts && drafts.length > chosen.length ? '\nUnselected drafts will be discarded.' : '')
+                + '\nEach save has its own Undo. A failure stops subsequent saves.'
                 + '\nThe approved text will be kept in this tab for recovery until the save finishes or you close the attempt.'
                 + '\nConfirm no other session or editor is writing this book.')) return false;
             progress.hidden = false;
-            progress.max = sourceUids.length + 6;
+            progress.max = chosen.reduce((n, d) => n + d.group.rows.length + d.group.summaries.length + 6, 0);
             progress.value = 0;
             let newUid;
             await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
                 ensure(lock, 'Another tab is reconciling this book.');
                 await task.check();
-                const currentScan = analyze(task.data, settings.recent);
-                const current = summaryGroup(currentScan, group.name);
-                const rebuilt = summaryEvidence(current, settings.summaryInputLimit, rawOverrides, state.winners);
-                ensure(!rebuilt.reason, rebuilt.reason || 'Summary evidence unavailable');
-                ensure(canonical(rebuilt.rawOverrides ?? []) === canonical(rawOverrides),
-                    'Summary raw override changed. Generate and approve again.');
-                ensure(rebuilt.state && canonical(rebuilt.state) === canonical(state),
-                    'Summary evidence changed. Generate and approve again.');
-                const currentTemplate = activationTemplate(current, rebuilt.state, template.override ?? null, placement());
-                ensure(currentTemplate.uid === template.uid
-                    && canonical(activationValues(currentTemplate.entry)) === canonical(activationValues(template.entry))
-                    && canonical(currentTemplate.policy ?? null) === canonical(template.policy ?? null)
-                    && canonical(currentTemplate.placement ?? null) === canonical(template.placement ?? null)
-                    && canonical(currentTemplate.override ?? null) === canonical(template.override ?? null),
-                'Summary activation template changed. Generate and approve again.');
-                const batch = await createSummaryBatch(scope, current, rebuilt.state, result.content, currentTemplate);
-                log.history.push(batch);
-                checkpoint(batch, result.content);
-                const io = summaryWriter(log, true);
-                const applied = await applySummary({ batch, name: current.name, state: rebuilt.state,
-                    content: result.content, template: currentTemplate, data: task.data, io });
-                checkpoint(batch, null);
-                newUid = applied.uid;
+                ensure(canonical(journal(context()).history) === canonical(log.history), 'History changed. Review again.');
+                let expected = task.data;
+                const currentScan = analyze(expected, settings.recent);
+                for (const draft of chosen) prepareSummary(draft, currentScan);
+                for (const draft of chosen) {
+                    task.guard();
+                    ensure(!task.stopAfterCurrent, 'Stopped before the next character.');
+                    const { current, rebuilt, currentTemplate } = prepareSummary(draft, analyze(expected, settings.recent));
+                    const io = summaryWriter(log, true);
+                    await io.check(expected, 'createentry');
+                    const batch = await createSummaryBatch(scope, current, rebuilt.state, draft.result.content, currentTemplate);
+                    io.beforeDispatch();
+                    log.history.push(batch);
+                    checkpoint(batch, draft.result.content);
+                    const applied = await applySummary({ batch, name: current.name, state: rebuilt.state,
+                        content: draft.result.content, template: currentTemplate, data: expected, io });
+                    checkpoint(batch, null);
+                    expected = applied.expected;
+                    newUid = applied.uid;
+                }
             });
-            notify('Summary compaction complete · UID ' + newUid);
-            return { type: 'summary-applied', name: group.name, uid: newUid };
+            notify((chosen.length === 1 ? 'Summary saved.' : chosen.length + ' summaries saved.') + ' Undo is available in History.');
+            return { type: 'summary-applied', name: chosen.length === 1 ? chosen[0].group.name : null,
+                uid: newUid, count: chosen.length };
         }
         while (!signal.aborted) {
             task.guard();
@@ -1013,7 +1146,8 @@ function start() {
                 if (batches.length && await savedStateMatches()) {
                     for (const batch of batches) {
                         const report = batch.awaitingCreate ? { unallocated: true } : await inspectSummaryBatch(batch, data);
-                        if (report && historyWritable && batches.length === 1
+                        if (report && !historyWritable) report.matchingOptimization = false;
+                        if (report && !report.matchingOptimization && historyWritable && batches.length === 1
                             && (!batch.awaitingCreate || context().SlashCommandParser?.commands?.createentry?.callback)
                             && log.history.filter(b => b.book === scope.book).at(-1) === batch) {
                             try { report.plan = await summaryContinuation(batch, data, checkpoint(batch)); }
@@ -1039,7 +1173,15 @@ function start() {
             activity.hidden = true;
             footer.replaceChildren(); main.inert = true;
             try {
-                if (choice?.type === 'optimizeOne') { await runOptimize(choice); continue; }
+                if (choice?.type === 'combine') { await combineSelected(choice.names); continue; }
+                if (choice?.type === 'editSummary') { await editSummary(choice); continue; }
+                if (choice === 'discardSummaries') { drafts = null; continue; }
+                if (choice?.type === 'saveSummaries') {
+                    const saved = await applyProposal(choice.drafts);
+                    if (saved) return saved;
+                    continue;
+                }
+                if (choice?.type === 'optimizeMany' || choice?.type === 'optimizeOne') { await runOptimize(choice); continue; }
                 if (choice === 'optimize') { await runOptimize(); continue; }
                 if (choice === 'discardOptimizations') { optimization = null; continue; }
                 if (choice?.type === 'applyOptimizations') {
@@ -1053,6 +1195,37 @@ function start() {
                     if (result) return result;
                     continue;
                 }
+                if (choice?.type === 'confirmOptimizations') {
+                    const { matches } = choice;
+                    ensure(historyWritable && navigator.locks && matches.length);
+                    const pairs = matches.map(batch => reports.get(batch).name + ' · UID ' + batch.templateUid + ' → ' + batch.summaryUid);
+                    if (!confirm('Close these matching Optimize records in local history? The original entries stay inactive and their approved copies stay active. No lorebook changes. Undo will remain unavailable.\n' + pairs.join('\n'))) continue;
+                    const result = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
+                        if (!lock) return 'busy';
+                        const latest = journal(context());
+                        if (canonical(latest.history) !== canonical(log.history)) return 'refresh';
+                        const pending = unresolvedSummaryBatches(latest.history, scope.book, data);
+                        const selected = matches.map(batch => latest.history[log.history.indexOf(batch)]);
+                        const ids = new Set();
+                        for (const batch of selected) {
+                            if (!pending.includes(batch) || !(await inspectSummaryBatch(batch, data))?.matchingOptimization)
+                                return 'refresh';
+                            for (const item of batch.items) {
+                                if (ids.has(item.uid)) return 'refresh';
+                                ids.add(item.uid);
+                            }
+                        }
+                        if (!await savedStateMatches()) return 'refresh';
+                        task.guard();
+                        for (const batch of selected) batch.status = 'resolved';
+                        latest.persist();
+                        return 'resolved';
+                    });
+                    if (result === 'busy') { notify('Another tab is writing this book. History unchanged.'); continue; }
+                    if (result === 'refresh') { notify('Saved state changed. Check the entries again.'); return; }
+                    notify('Matching optimizations confirmed. Only local history changed.');
+                    return { type: 'summary-resolved' };
+                }
                 if (choice?.type === 'resolveSummary') {
                     const batch = choice.batch;
                     if (choice.reviewed) {
@@ -1063,7 +1236,7 @@ function start() {
                     } else if (choice.keep) {
                         if (!confirm('Keep all originals active and leave UID ' + batch.summaryUid
                             + ' inactive? This closes the attempt and discards the saved draft in this tab. No lorebook changes or model requests.')) continue;
-                    } else if (!confirm('Acknowledge manual resolution for summary batch ' + batch.id + '? This ends recovery and discards the saved draft in this tab. Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
+                    } else if (!confirm('Mark the save for ' + (reports.get(batch)?.name || 'these entries') + ' as resolved? This ends recovery and discards the saved draft in this tab. Only continue after inspecting and resolving every listed UID in World Info. This changes only the local journal, not the lorebook.\nUIDs '
                         + batch.items.map(item => item.uid).join(', '))) continue;
                     ensure(navigator.locks, 'Resolution lock unavailable');
                     const resolved = await navigator.locks.request('npc-reconcile:' + scope.book, { ifAvailable: true }, async lock => {
@@ -1203,7 +1376,13 @@ function start() {
                     const missing = pending();
                     const reassess = !missing.some(([,rows])=>rows.length);
                     const groups = reassess ? scan.groups.map(g => [g,g.candidates]) : missing;
-                    if (await assessGroups(groups, reassess)) selected.clear();
+                    if (await assessGroups(groups, reassess) && writable) {
+                        // Only preselect the reviewed set. Preserve exclusions in other groups.
+                        for (const [, rows] of groups) for (const row of rows) {
+                            if (eligible(row)) selected.add(row);
+                            else selected.delete(row);
+                        }
+                    }
                     continue;
                 }
                 ensure(!unresolvedSummaryBatches(log?.history || [], scope.book, task.data).length,

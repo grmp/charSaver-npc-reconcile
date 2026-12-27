@@ -105,10 +105,13 @@ test('ignored-entry edits preserve reuse and model changes invalidate in-flight 
 
     data.entries[0].comment = 'Changed Cast comment';
     await eventSource.emit('WORLDINFO_UPDATED', 'Example', data);
-    const run = find('Scan now').onclick();
-    await until(() => find('Select eligible')?.hidden === false);
+    const run = find('Review memories').onclick();
+    await until(() => find('Review updates'));
+    find('Review updates').onclick();
+    await until(() => find('Clear selection')?.hidden === false);
+    assert.equal(find('Deactivate selected').disabled, false);
     assert.equal(assessments, 1);
-    find('Close / cancel').onclick();
+    find('Close').onclick();
     await run;
 
     const historyKey = 'npc-reconcile-journal:' + storage.get('npc-reconcile-journal');
@@ -146,11 +149,14 @@ test('ignored-entry edits preserve reuse and model changes invalidate in-flight 
         c.extensionSettings.npcReconcile.auto = false;
         releaseDigest();
         await until(() => body.tree.some(element => element.textContent === 'Scan unavailable. Check selection and connection.'));
-        const manual = find('Scan now').onclick();
-        await until(() => find('Assess candidates') || find('Reassess candidates')
+        const manual = find('Review memories').onclick();
+        await until(() => find('Review updates'));
+        find('Review updates').onclick();
+        await until(() => find('Check for redundant memories') || find('Recheck memories')
             || find('Select eligible')?.hidden === false);
         assert.equal(find('Select eligible')?.hidden === false, false);
-        find('Close / cancel').onclick();
+        assert.equal(find('Clear selection')?.hidden === false, false);
+        find('Close').onclick();
         await manual;
     } finally {
         releaseDigest?.();

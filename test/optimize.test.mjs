@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze, summaryComment } from '../analysis.js';
-import { exactTokenizer } from '../host.js';
+import { exactTokenizer, invalidateEdited } from '../host.js';
 import { confirmManualReview, optimizationRows, assessOptimizations, applyOptimizations, savings } from '../optimize.js';
-import { restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
+import { inspectSummaryBatch, resolveSummaryBatch, restorableSummary, undoSummary, unresolvedSummaryBatches } from '../summary-workflow.js';
 import { renderOptimizations } from '../review.js';
 import { generationMessages, validationMessages, optimizeDraft, validateOptimization,
     validateSummaryContent } from '../summary.js';
@@ -79,10 +79,16 @@ test('both Optimize writers and the validator require relevance classification b
     const short = generationMessages(state)[0].content;
     state.previousSummary.content = state.previousSummary.content.replace('Find shelter.', 'Walk past the gate. '.repeat(300));
     const [writer, packet] = generationMessages(state);
-    assert.equal(JSON.parse(packet.content).task, 'extract_memory');
+    const grouped = JSON.parse(packet.content);
+    assert.equal(grouped.task, 'extract_memory');
+    assert.ok(grouped.fields.every(field => Array.isArray(field.evidence)));
+    assert.match(writer.content, /fields\[\]\.evidence/);
+    assert.doesNotMatch(writer.content, /state\.previousSummary/);
+    assert.match(short, /state\.previousSummary\.content/);
     const validation = validationMessages(state, { warnings: [] });
     const validator = validation[0].content;
     const input = JSON.parse(validation[1].content);
+    assert.match(validator, /state\.previousSummary\.content/);
     assert.ok(input.reviewPlan.length > 0);
     assert.equal(input.reviewPlan[0].id, 'F0');
     for (const prompt of [short, writer.content, validator]) {
@@ -439,7 +445,7 @@ test('interruption leaves the original active, blocks later UIDs and requires Hi
 
 test('only selected verified UIDs are submitted and totals follow selection', async () => {
     const nodes = [], createElement = tag => {
-        const node = { tag, append: noop };
+        const node = { tag, append: noop, setAttribute: noop };
         nodes.push(node);
         return node;
     };
@@ -511,7 +517,7 @@ test('loss of coordination between generation and validation stops the entire as
 test('manual selection applies validated drafts below 15%, at equal cost and at higher cost', async t => {
     const nodes = [];
     const createElement = tag => {
-        const node = { tag, append: noop };
+        const node = { tag, append: noop, setAttribute: noop };
         nodes.push(node);
         return node;
     };
@@ -625,4 +631,119 @@ test('missing validator diagnostics and malformed responses have distinct explan
     assert.match(rejected.result[0].reason, /without giving a reason/);
     const malformed = await assess(fixture(), { validation: { valid: true } });
     assert.match(malformed.result[0].reason, /unavailable.*invalid structure/);
+});
+
+test('completed Optimize copies tolerate host metadata edits without offering unsafe undo', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored } = setup(data, result);
+    await applyOptimizations(args);
+    const log = { history: JSON.parse(JSON.stringify(args.log.history)), persist: noop };
+    for (const batch of log.history) stored.entries[batch.summaryUid].displayIndex = 42;
+    await invalidateEdited(log, 'Synthetic', stored);
+    assert.equal(unresolvedSummaryBatches(log.history, 'Synthetic', stored).length, 0);
+    for (const batch of log.history) {
+        assert.equal(batch.items[0].status, 'changed externally');
+        assert.deepEqual(await restorableSummary(batch, stored, log.history), []);
+    }
+});
+
+test('Optimize recognizes a final check interruption only with independently matching saved copies', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const { args, stored, io } = setup(data, result.slice(0, 1));
+    const check = io.check;
+    io.check = expected => {
+        check(expected);
+        if (stored.entries[1].disable) throw Error('Final check interrupted');
+    };
+    await assert.rejects(applyOptimizations(args), /Final check interrupted/);
+    const [batch] = args.log.history;
+    assert.equal(batch.status, 'interrupted');
+    stored.entries[6].displayIndex = 42;
+    await invalidateEdited({ ...args.log, persist: noop }, 'Synthetic', stored);
+    assert.equal(batch.items[0].status, 'changed externally');
+    const matches = async (record = batch, book = stored) =>
+        (await inspectSummaryBatch(record, book))?.matchingOptimization;
+    assert.equal(await matches(), true);
+    const legacy = structuredClone(batch);
+    delete legacy.savedActivationHash;
+    assert.equal(await matches(legacy), true);
+    assert.equal(unresolvedSummaryBatches(args.log.history, 'Synthetic', stored).length, 1);
+    for (const patch of [{ undoStarted: true }, { optimize: false }, { templateHash: 'invalid' },
+        { status: 'restoring' }, { contentHash: 'invalid' }])
+        assert.equal(await matches({ ...batch, ...patch }), false);
+    for (const change of [{ disable: true }, { role: 2 }, { key: [] }, { content: block('Mira') },
+        { characterFilter: { names: ['Someone'] } }]) {
+        const copy = structuredClone(stored);
+        Object.assign(copy.entries[6], change);
+        assert.equal(await matches(batch, copy), false);
+    }
+    const duplicate = structuredClone(stored);
+    duplicate.entries[7] = { ...duplicate.entries[6], uid: 7 };
+    assert.equal(await matches(batch, duplicate), false);
+    stored.entries[1].displayIndex = 99;
+    assert.equal(await matches(), false);
+});
+
+test('acknowledging a verified optimization does not reopen the edited summary it retired', async () => {
+    const data = fixture(), { result } = await assess(data);
+    const first = setup(data, result.slice(0, 1));
+    await applyOptimizations(first.args);
+    const log = { history: first.args.log.history, persist: noop };
+    first.stored.entries[6].displayIndex = 42;
+    await invalidateEdited(log, 'Synthetic', first.stored);
+    const next = await assess(first.stored);
+    const second = setup(first.stored, next.result.filter(row => row.uid === 6));
+    second.args.log = log;
+    await applyOptimizations(second.args);
+    const pending = () => unresolvedSummaryBatches(log.history, 'Synthetic', second.stored);
+    assert.deepEqual(pending(), []);
+    const latest = log.history.at(-1);
+    latest.status = 'interrupted';
+    assert.ok(pending().includes(latest));
+    resolveSummaryBatch(latest, log);
+    assert.deepEqual(pending(), []);
+    latest.undoStarted = true;
+    assert.equal(pending().length, 1);
+    delete latest.undoStarted;
+    latest.items[1].status = 'writing';
+    assert.equal(pending().length, 1);
+    latest.items[1].status = 'verified';
+    second.stored.entries[latest.summaryUid].disable = true;
+    assert.equal(pending().length, 1);
+});
+
+test('field findings link to the original passage and dirty edits cannot use manual approval', async t => {
+    const nodes = [];
+    let focused = null, action;
+    const createElement = tag => {
+        const node = { tag, append: noop, setAttribute: noop, scrollIntoView() { focused = this; } };
+        nodes.push(node);
+        return node;
+    };
+    globalThis.document = { createElement };
+    t.after(() => { delete globalThis.document; });
+    const data = fixture();
+    const { result } = await assess(data, { validation: {
+        valid: false,
+        review: [{ id: 'F0', class: 'character', status: 'missing' },
+            { id: 'F1', class: 'character', status: 'preserved' }],
+        issues: [{ id: 'F0', kind: 'missing_character', meaning: 'Seek a home',
+            impact: 'The scout would leave.', correction: 'Keep her goal.' }],
+    } });
+    const row = result[0];
+    assert.ok(confirmManualReview(row, () => true));
+    renderOptimizations({ main: createElement('main'), footer: createElement('footer'), label: {},
+        writable: true, rows: [row], tokenizer: 'Synthetic', selection: [row], choose: value => action = value });
+    const find = value => nodes.find(node => node.textContent === value);
+    assert.ok(find('Goals · Seek a home'));
+    find('Show affected passage').onclick();
+    assert.match(focused.textContent, /^- Goals=/);
+    assert.equal(focused.className, 'nr-affected');
+    const edit = nodes.find(node => node.tag === 'textarea');
+    edit.value = edit.value.replace('shelter', 'a home');
+    edit.oninput();
+    assert.equal(find('Apply selected').disabled, true);
+    assert.equal(nodes.find(node => node.type === 'checkbox').disabled, true);
+    find('Revalidate').onclick();
+    assert.deepEqual(action, { type: 'optimizeOne', uid: row.uid, selected: [], editedText: edit.value });
 });
