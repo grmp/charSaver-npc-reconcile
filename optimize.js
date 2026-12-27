@@ -84,8 +84,14 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         }
         progress(row, 'Generating');
         try { proposal = await optimizeDraft(row.state, config, signal, request); }
-        catch {
-            results.push({ ...row, before, reason: 'Generation failed or draft did not pass safety checks' });
+        catch (error) {
+            // Expose only local diagnostics. Provider payloads and draft text stay private.
+            const message = error?.message || '';
+            const reason = error?.code === 'SUMMARY_UNCERTAINTY' ? 'The writer reported uncertainty.'
+                : error?.code === 'INVALID_SUMMARY_CONTENT' ? 'Invalid summary grammar or identity.'
+                : /^(Invalid optimization fields: |Field draft was not valid JSON|Summary request timed out|Summary response reached|Summary connection or response failure|Empty summary response|Summary response contained reasoning)/.test(message)
+                    ? message : 'Draft did not pass safety checks.';
+            results.push({ ...row, before, reason: 'Generation failed. ' + reason });
         }
         await checkContext();
         if (!proposal) continue;

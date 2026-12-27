@@ -671,7 +671,7 @@ const optimizationContract = [
     'For character-relevant claims preserve attribution, negation, uncertainty, intensity, conditions, causes, consequences, order of changes, names, dates and amounts. Never sacrifice these to meet a length target.',
 ].join(' ');
 
-export const OPTIMIZE_PROMPT_VERSION = '5';
+export const OPTIMIZE_PROMPT_VERSION = '5.1';
 
 // Place a compact writing plan after the evidence. No source prose or targets enter validation via this plan.
 function optimizationPlan(content) {
@@ -767,19 +767,23 @@ const fieldInstructions = [
 
 function fieldProposal(text, state, plan) {
     const answer = readObject(text, 'Field draft');
-    const invalid = () => { throw Error('Invalid optimization fields'); };
+    const invalid = reason => { throw Error('Invalid optimization fields: ' + reason); };
     if (!answer || !Array.isArray(answer.values) || !Array.isArray(answer.warnings)
-        || Object.keys(answer).some(key => !['values', 'warnings'].includes(key))) invalid();
+        || Object.keys(answer).some(key => !['values', 'warnings'].includes(key))) invalid('expected values and warnings arrays');
     const pending = new Map(plan.fields.filter(f => f.id).map(f => [f.id, f]));
     for (const pair of answer.values) {
-        if (!Array.isArray(pair) || pair.length !== 2 || !pending.has(pair[0])) invalid();
+        if (!Array.isArray(pair) || pair.length !== 2) invalid('expected [id, text] pairs');
+        if (!pending.has(pair[0])) invalid('unknown or repeated ID');
         const field = pending.get(pair[0]), value = pair[1];
-        if (typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value)
-            || field.property && /[;=]/.test(value)) invalid();
-        field.value = value.trim();
+        if (typeof value !== 'string' || !value.trim()) invalid('missing text for ' + field.id);
+        if (/[\r\n]/.test(value)) invalid('multiple lines in ' + field.id);
+        if (field.property && value.includes('=')) invalid('embedded assignment in ' + field.id);
+        // A standalone JSON value has no adjacent property. Normalize prose
+        // punctuation before serializing into the stricter relationship grammar.
+        field.value = field.property ? value.trim().replaceAll(';', ',') : value.trim();
         pending.delete(pair[0]);
     }
-    if (pending.size) invalid();
+    if (pending.size) invalid('missing IDs ' + [...pending.keys()].join(', '));
     const sections = new Map(), rows = new Map();
     for (const field of plan.fields) {
         const value = field.id ? field.value : field.evidence.join(' ');
@@ -807,7 +811,8 @@ export function generationMessages(state) {
     const plan = content && fieldPlan(content);
     if (plan) return [{ role: 'system', content: fieldInstructions }, { role: 'user',
         content: JSON.stringify({ task: 'extract_memory', npc: state.npc, timestamp: state.output.timestamp,
-            fields: plan.fields, requestedIds: plan.fields.filter(f => f.id).map(f => f.id) }) }];
+            fields: plan.fields, requestedIds: plan.fields.filter(f => f.id).map(f => f.id),
+            instruction: 'Return the requested IDs only, in order, as JSON pairs in values. Each text is one short line. Do not copy field names. Include warnings as an empty array if faithful.' }) }];
     const packet = { task: 'generate_summary', state };
     if (content) packet.writingPlan = optimizationPlan(content);
     return [{ role: 'system', content: content ? optimizationInstructions(content) : generationInstructions }, {

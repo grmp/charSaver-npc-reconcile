@@ -114,6 +114,8 @@ test('long Optimize groups evidence, binds values by ID and rejects unsafe recon
     const draft = await run(pairs);
     assert.match(draft.content, /- Goals= Find shelter and survey the ridge\.\n- Relationships=\n  - Kai= trust=low; conflict=route disputed/);
     assert.equal(draft.coverage[0].disposition, 'preserved');
+    assert.match((await run([['F2', 'disputed route; still open'], pairs[1]])).content, /disputed route, still open/);
+    await assert.rejects(run(pairs.slice(1)), /missing IDs F2/);
     assert.ok(draft.content.length < state.previousSummary.content.length / 2);
     for (const values of [pairs.slice(1), [...pairs, pairs[0]], [...pairs, ['F1', 'high']],
         [['F2', 'quiet; trust=high'], pairs[1]], [pairs[0], ['F0', 'safe\n- Goals= extra']]])
