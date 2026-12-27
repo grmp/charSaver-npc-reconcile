@@ -1,5 +1,5 @@
 import { analyze, canonical } from './analysis.js';
-import { optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
+import { editedOptimization, optimizeDraft, validateOptimization, validateSummaryContent } from './summary.js';
 import { activationTemplate, applySummary, createSummaryBatch, summaryScanProblem,
     unresolvedSummaryBatches } from './summary-workflow.js';
 import { ensure } from './workflow.js';
@@ -64,7 +64,9 @@ function validationReason(error) {
     return 'Independent validation unavailable. ' + (error?.message || 'No diagnostic was returned.');
 }
 
-export async function assessOptimizations(rows, counter, config, signal, check, progress, request) {
+export async function assessOptimizations(rows, counter, config, signal, check, progress, request, editedText) {
+    const edited = editedText !== undefined;
+    ensure(!edited || rows.length === 1, 'Select one summary to check edits.');
     const results = [];
     async function checkContext() {
         await check();
@@ -82,8 +84,11 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             results.push({ ...row, reason: 'Original token count unavailable' });
             continue;
         }
-        progress(row, 'Generating');
-        try { proposal = await optimizeDraft(row.state, config, signal, request); }
+        progress(row, edited ? 'Checking edits' : 'Generating');
+        try {
+            proposal = edited ? editedOptimization(row.state, editedText)
+                : await optimizeDraft(row.state, config, signal, request);
+        }
         catch (error) {
             // Expose only local diagnostics. Provider payloads and draft text stay private.
             const message = error?.message || '';
@@ -102,7 +107,7 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
             results.push({ ...row, before, content, reason: 'Draft token count unavailable' });
             continue;
         }
-        const item = { ...row, ...counts, content };
+        const item = { ...row, ...counts, content, edited };
         progress(row, 'Validating');
         try {
             await validateOptimization(row.state, proposal, config, signal, request);
@@ -112,6 +117,10 @@ export async function assessOptimizations(rows, counter, config, signal, check, 
         } catch (error) {
             signal.throwIfAborted();
             if (error?.name === 'AbortError') throw error;
+            if (edited) {
+                results.push({ ...item, reason: validationReason(error) });
+                continue;
+            }
             const pending = Object.freeze({ ...item, reviewRequired: true, reason: validationReason(error) });
             checked.set(pending, counter);
             results.push(pending);

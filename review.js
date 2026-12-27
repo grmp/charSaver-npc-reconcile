@@ -269,6 +269,17 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 const uid = group.summaries[0].entry.uid;
                 button(individual, 'Optimize ' + group.name + ' · UID ' + uid,
                     () => choose({ type: 'optimizeOne', uid })).disabled = !summaryConfigured || Boolean(writeBlocked);
+                const edit = el(individual, 'details');
+                el(edit, 'summary', 'Check edited draft · UID ' + uid);
+                const input = el(edit, 'textarea', '', 'text_pole');
+                input.rows = 8;
+                input.spellcheck = false;
+                input.placeholder = 'Paste the complete edited npc_update block';
+                input.setAttribute('aria-label', 'Edited draft for UID ' + uid);
+                const check = button(edit, 'Validate edited draft · UID ' + uid,
+                    () => choose({ type: 'optimizeOne', uid, editedText: input.value }));
+                check.disabled = true;
+                input.oninput = () => { check.disabled = !input.value.trim() || !summaryConfigured || Boolean(writeBlocked); };
             }
         }
         el(section, 'h3', 'Combine updates by NPC');
@@ -756,6 +767,7 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
         el(line, 'strong', row.name + ' · UID ' + row.uid);
         const percent = row.after ? ' · ' + (Math.floor(10000 * (row.before - row.after) / row.before) / 100) + '%' : '';
         el(line, 'span', (row.before ?? '—') + ' → ' + (row.after ?? '—') + ' tokens' + percent);
+        if (row.edited) el(card, 'div', 'Edited draft · checked against the active summary', 'nr-help');
         el(card, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
         if (row.content) {
             const panel = el(card, 'details');

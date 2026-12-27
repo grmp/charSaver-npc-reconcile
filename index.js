@@ -847,7 +847,11 @@ function start() {
             }
             const profile = availableProfiles.find(p => p.id === settings.summaryProfile);
             const target = selection ? '\n' + rows[0].name + ' · UID ' + selection.uid : '';
-            if (!confirm(scopeLabel(scope) + target + '\nOptimize ' + candidates.length + ' of ' + all.length
+            const edited = selection?.editedText !== undefined;
+            if (edited) ensure(selection.editedText.trim() && selection.editedText.length <= limit, 'Check edited draft size.');
+            if (edited ? !confirm(scopeLabel(scope) + target + '\nSend original and edited draft to ' + profile.name
+                + ' for one paid validation request? No changes will be applied.')
+                : !confirm(scopeLabel(scope) + target + '\nOptimize ' + candidates.length + ' of ' + all.length
                 + ' active summaries with ' + profile.name + '? Up to ' + candidates.length * 2
                 + ' paid model requests. Only each individual summary is sent. Tokenizer: ' + counter.name
                 + '. No changes until you confirm the selection.')) return;
@@ -859,7 +863,7 @@ function start() {
             const results = await assessOptimizations(rows, counter, config, signal, task.check, (row, stage) => {
                 if (stage === 'Counting') progress.value++;
                 label.textContent = 'Optimize ' + progress.value + '/' + progress.max + ' · ' + stage + ' · UID ' + row.uid;
-            }, requestProfile);
+            }, requestProfile, selection?.editedText);
             optimization = { rows: results, counter, limit };
         }
         async function saveOptimizations(selected) {
