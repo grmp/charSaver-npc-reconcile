@@ -22,9 +22,18 @@ export function button(parent, label, action, cls = '') {
 
 export function renderSummaryRecovery(main, batch, report, choose, data) {
     const card = el(main, 'section', '', 'nr-recovery');
-    el(card, 'h3', report?.plan || report?.stoppedEarly ? 'Summary save interrupted' : 'Check the summary and originals');
+    const comparison = report?.comparison;
+    const name = report?.name || report?.plan?.name || comparison?.name || (batch.summaryUid != null ? 'Entry ' + batch.summaryUid : 'Summary');
+    const status = report?.matchingOptimization ? 'Optimized copy matches'
+        : report?.plan || report?.stoppedEarly ? 'Save interrupted'
+        : comparison?.summaries.some(s => !s.exact) ? 'Active memory differs from the approved draft'
+        : comparison?.draftMatches ? 'Text matches · Check the saved entries' : 'Needs review';
+    el(card, 'h3', name + ' · ' + status, report?.matchingOptimization ? 'nr-good' : 'nr-attention');
+    const details = el(card, 'details');
+    el(details, 'summary', 'Technical details');
+    el(details, 'p', (batch.optimize ? 'Optimize' : 'Summary') + ' · Journal status: ' + batch.status);
     const writing = batch.items.find(item => item.field);
-    if (writing) el(card, 'div', 'Last unconfirmed field · UID ' + writing.uid + ' · ' + writing.field);
+    if (writing) el(details, 'div', 'Last unconfirmed field · UID ' + writing.uid + ' · ' + writing.field);
     let alternatives = card;
     if (report?.plan) {
         const { name, uid, content, remaining, active } = report.plan;
@@ -45,38 +54,48 @@ export function renderSummaryRecovery(main, batch, report, choose, data) {
     } else if (report) {
         if (report.problem) el(card, 'p', report.problem);
         const { uid, state, count, changed } = report;
-        el(card, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
-        if (!changed.length) el(card, 'p', 'All ' + count + ' originals are active and unchanged.');
+        if (!report.matchingOptimization) {
+            const issue = report.missing.length || report.ambiguous.length ? 'Some original entries are missing or unclear.'
+                : report.modified.length ? 'Original memories changed after the draft was approved.'
+                : comparison?.summaries.length > 1 ? 'More than one summary is active.'
+                : state === 'inactive' ? 'The new summary is inactive.'
+                : state !== 'active' ? 'The saved summary could not be located.'
+                : !changed.length ? 'The originals and the new summary are both active.'
+                : 'Check that the active memory covers the story without duplication.';
+            el(card, 'p', issue);
+        }
+        el(details, 'p', 'New summary entry · UID ' + uid + ' · ' + state);
+        if (!changed.length) el(details, 'p', 'All ' + count + ' originals are active and unchanged.');
         else {
             const { modified, inactive, missing, ambiguous } = report;
-            el(card, 'p', (count - changed.length + modified.length) + ' of ' + count
+            el(details, 'p', (count - changed.length + modified.length) + ' of ' + count
                 + ' originals are active. ' + (count - changed.length) + ' match the approved active entries.');
             if (report.comparison) {
                 const { unchanged, identity, summaries, draftMatches, clean, activeUpdates } = report.comparison;
-                el(card, 'p', unchanged + ' of ' + inactive.length + ' inactive originals match except for deactivation.');
-                el(card, 'p', draftMatches ? 'Saved draft matches approved text.' : 'Approved draft not verified.');
-                if (!identity) el(card, 'p', 'Original NPC identity could not be verified.');
+                el(details, 'p', unchanged + ' of ' + inactive.length + ' inactive originals match except for deactivation.');
+                el(details, 'p', draftMatches ? 'Saved draft matches approved text.' : 'Approved draft not verified.');
+                if (!identity) el(details, 'p', 'Original NPC identity could not be verified.');
                 else {
-                    el(card, 'p', 'Active updates for this NPC: ' + activeUpdates);
-                    if (!summaries.length) el(card, 'p', 'No active summary found for this NPC.');
+                    el(details, 'p', 'Active updates for this NPC: ' + activeUpdates);
+                    if (!summaries.length) el(details, 'p', 'No active summary found for this NPC.');
                     for (const summary of summaries)
-                        el(card, 'p', 'Active summary UID ' + summary.uid
+                        el(details, 'p', 'Active summary UID ' + summary.uid
                             + (summary.exact ? ' matches approved text.' : ' differs from approved text.'));
                 }
-                if (!clean) el(card, 'p', 'The current scan also reports a summary conflict or incomplete evidence.');
-                const details = el(card, 'details');
-                el(details, 'summary', 'Compare current text before manual resolution');
+                if (!clean) el(details, 'p', 'The current scan also reports a summary conflict or incomplete evidence.');
+                const compare = el(card, 'details');
+                el(compare, 'summary', 'Compare memories');
                 const ids = new Set([...summaries.map(s => s.uid), ...batch.items.map(i => i.uid)]);
                 for (const id of ids) {
                     const source = data.entries[id];
                     if (!source) continue;
-                    el(details, 'h4', 'UID ' + id + (source.disable ? ' · inactive' : ' · active'));
-                    el(details, 'pre', source.content);
+                    el(compare, 'h4', 'UID ' + id + (source.disable ? ' · inactive' : ' · active'));
+                    el(compare, 'pre', source.content);
                 }
             }
             for (const [label, ids] of [['Active but changed', modified], ['Inactive', inactive],
                 ['Missing', missing], ['Cannot verify', ambiguous]])
-                if (ids.length) el(card, 'p', label + ' · ' + ids.join(', '));
+                if (ids.length) el(details, 'p', label + ' · ' + ids.join(', '));
         }
     } else {
         el(card, 'p', 'The saved state could not be verified. Check again before proceeding.');
@@ -92,19 +111,17 @@ export function renderSummaryRecovery(main, batch, report, choose, data) {
         }
         button(preview, 'Keep reviewed entries and discard draft',
             () => choose({ type: 'resolveSummary', batch, reviewed: true }));
+    } else if (report?.matchingOptimization) {
+        el(card, 'p', 'Approved text and settings match. The original is safely inactive.');
     } else if (report?.canKeep) {
         el(alternatives, 'p', 'Leave the unfinished entry inactive. Confirm to close this attempt, then run a fresh scan. No model request or lorebook edit is needed.');
         button(alternatives, 'Keep originals and close attempt', () => choose({ type: 'resolveSummary', batch, keep: true }));
     } else {
-        el(alternatives, 'p', 'Reload the page to leave this dialog. Open World Info and select “' + batch.book + '”.');
-        el(alternatives, 'p', report?.stoppedEarly && !report.changed.length && report.state === 'active'
-            ? 'Inspect UID ' + report.uid + '. If it is the unfinished entry from this attempt, disable only that entry. Leave the originals active.'
-            : 'Inspect the listed entries. Make sure the full story is covered by active entries without duplication. If unsure, leave the attempt open.');
-        el(alternatives, 'p', 'Return to NPC Reconcile → Reconciliation history. Acknowledge only after checking the result. This updates local history only.');
-        button(alternatives, 'Acknowledge manual resolution', () => choose({ type: 'resolveSummary', batch }));
+        if (report?.stoppedEarly && !report.changed.length && report.state === 'active')
+            el(alternatives, 'p', 'Inspect UID ' + report.uid + '. If it is the unfinished entry from this attempt, disable only that entry. Leave the originals active.');
+        button(alternatives, 'Mark as resolved', () => choose({ type: 'resolveSummary', batch }));
     }
-    const details = el(card, 'details');
-    el(details, 'summary', 'Operation details · ' + batch.time);
+    el(details, 'p', batch.time);
     el(details, 'small', batch.id);
     for (const item of batch.items) el(details, 'div', 'UID ' + item.uid + ' · ' + item.operation + ' · ' + item.status);
 }
@@ -219,80 +236,133 @@ function evidence(details, row, usage, protectionLines = []) {
     }
     const d = row.decision;
     if (!d) return;
-    const scores = el(details, 'div', '', 'nr-scores');
+    const diagnostics = el(details, 'details');
+    el(diagnostics, 'summary', 'Assessment details');
+    const scores = el(diagnostics, 'div', '', 'nr-scores');
     for (const [k,v] of Object.entries(d.scores || {})) {
         const pass = k === 'fullySuperseded' ? v >= .90 : v <= .10;
         const cell = el(scores, 'div', '', pass ? 'nr-ready' : 'nr-protected');
         el(cell, 'span', scoreNames[k]);
         el(cell, 'b', String(v) + (k === 'fullySuperseded' ? ' / ≥ 0.90' : ' / ≤ 0.10'));
     }
-    el(details, 'div', 'Assessment result' + (row.reused ? ' · reused from an earlier pass' : '') + usage(d), 'nr-help');
+    el(diagnostics, 'div', 'Assessment result' + (row.reused ? ' · reused from an earlier pass' : '') + usage(d), 'nr-help');
 }
 
 export function renderReview({ scan, main, footer, label, selected, writable, choose, configured, usage, notice,
-    summaryMode = false, summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
+    summaryMode = false, characters = {}, summaryEnabled = false, summaryConfigured = false, summaryWritable = false,
     summaryInputLimit = DEFAULT_SUMMARY_INPUT_LIMIT, writeBlocked = '', placement = null }) {
     if (notice) {
         const panel = el(main, 'div', notice, 'nr-reason nr-persistent-notice');
         panel.setAttribute('role', 'status');
     }
-    if (placement) {
-        const migrate = button(footer, 'Migrate all update entries', () => choose('migrate'));
-        migrate.disabled = !writable || Boolean(writeBlocked);
-        migrate.setAttribute('title', 'Apply ' + describePlacement(placement)
-            + ' to existing update entries after confirmation');
-    }
+    const modes = el(main, 'nav', '', 'nr-modes');
     if (summaryEnabled) {
-        const modes = el(main, 'div', '', 'nr-modes');
-        for (const [mode, title] of [[false, 'Review updates'], [true, 'NPC summaries']]) {
+        for (const [mode, title] of [[true, 'Characters'], [false, 'Review updates']]) {
             const tab = button(modes, title, () => {
                 if (summaryMode !== mode) choose({ type: 'mode', summaryMode: mode });
             });
             tab.setAttribute('aria-pressed', String(mode === summaryMode));
         }
     }
+    button(modes, 'History', () => choose('history'), writeBlocked ? 'nr-primary' : '');
+    if (placement) {
+        const advanced = el(modes, 'details');
+        el(advanced, 'summary', 'Advanced settings');
+        el(advanced, 'p', describePlacement(placement), 'nr-help');
+        const migrate = button(advanced, 'Migrate all update entries', () => choose('migrate'));
+        migrate.disabled = !writable || Boolean(writeBlocked);
+    }
     if (summaryEnabled && summaryMode) {
-        label.textContent = writeBlocked || (!summaryWritable ? 'Review only. Summary writes are unavailable.'
+        label.textContent = writeBlocked || (!summaryWritable ? 'Review only. Saving is unavailable.'
             : !summaryConfigured ? 'Set up a summary connection to create drafts.'
-            : 'Choose an NPC to draft a summary. Review it before applying any changes.');
-        button(footer, 'History', () => choose('history'));
+            : 'Combine new updates or shorten existing summaries. Review drafts before saving.');
         const section = el(main, 'section', '', 'nr-summary-section');
-        const count = scan.groups.reduce((n, g) => n + g.summaries.length, scan.invalid.filter(r => r.summary).length);
-        if (count) {
-            el(section, 'h3', 'Optimize active summaries');
-            el(section, 'p', count + ' active · Validated drafts saving at least 15% are preselected. Updates stay unchanged.', 'nr-help');
-            button(section, 'Optimize', () => choose('optimize')).disabled = !summaryConfigured || Boolean(writeBlocked);
-            const individual = el(section, 'details');
-            el(individual, 'summary', 'Optimize one NPC');
-            for (const group of scan.groups) {
-                if (group.summaries.length !== 1) continue;
-                const uid = group.summaries[0].entry.uid;
-                button(individual, 'Optimize ' + group.name + ' · UID ' + uid,
-                    () => choose({ type: 'optimizeOne', uid })).disabled = !summaryConfigured || Boolean(writeBlocked);
-                const edit = el(individual, 'details');
-                el(edit, 'summary', 'Check edited draft · UID ' + uid);
-                const input = el(edit, 'textarea', '', 'text_pole');
-                input.rows = 8;
-                input.spellcheck = false;
-                input.placeholder = 'Paste the complete edited npc_update block';
-                input.setAttribute('aria-label', 'Edited draft for UID ' + uid);
-                const check = button(edit, 'Validate edited draft · UID ' + uid,
-                    () => choose({ type: 'optimizeOne', uid, editedText: input.value }));
-                check.disabled = true;
-                input.oninput = () => { check.disabled = !input.value.trim() || !summaryConfigured || Boolean(writeBlocked); };
-            }
-        }
-        el(section, 'h3', 'Combine updates by NPC');
-        el(section, 'p', 'Applying a summary replaces all active updates for that NPC, including protected updates and any previous summary. The originals are deactivated, never deleted.', 'nr-help');
-        el(section, 'p', 'Up to 2 paid requests per draft for generation and validation. Repairs require separate approval.', 'nr-cost');
+        const groups = scan.groups;
+        const count = groups.reduce((n, g) => n + g.summaries.length, scan.invalid.filter(r => r.summary).length);
+        const tokens = group => [...group.rows, ...group.summaries].reduce((n, r) => n + r.tokens, 0);
+        const total = groups.reduce((n, group) => n + tokens(group), 0);
+        el(section, 'h3', groups.length + ' characters · ' + groups.reduce((n,g) => n + g.rows.length, 0)
+            + ' active updates · ~' + total.toLocaleString() + ' tokens');
         if (!summaryConfigured) button(section, 'Set up summary connection', () => choose('summarySetup'), 'nr-primary');
-        if (!scan.groups.length) el(section, 'p', 'No NPCs found in this lorebook.');
-        const inactive = scan.groups.filter(group => !group.rows.length);
-        const archive = document.createElement('details');
-        archive.hidden = !inactive.length;
-        el(archive, 'summary', 'No new updates (' + inactive.length + ')');
+        if (!groups.length) el(section, 'p', 'No NPCs found in this lorebook.');
+        const controls = el(section, 'div', '', 'nr-actions nr-search');
+        const search = el(controls, 'input', '', 'text_pole');
+        search.type = 'search';
+        search.placeholder = 'Search characters';
+        search.setAttribute('aria-label', search.placeholder);
+        const menu = (name, choices) => {
+            const select = el(controls, 'select', '', 'text_pole');
+            select.setAttribute('aria-label', name);
+            for (const [value, text] of choices) el(select, 'option', text).value = value;
+            select.value = choices[0][0];
+            return select;
+        };
+        const filter = menu('Filter characters', [['all','All characters'], ['new','With updates'],
+            ['summary','With summaries'], ['blocked','Needs review'], ['current','Up to date']]);
+        const sort = menu('Sort characters', [['updates','Most updates'], ['tokens','Most tokens'], ['name','Name']]);
+        search.value = characters.query || '';
+        filter.value = characters.filter || 'all';
+        sort.value = characters.sort || 'updates';
+        const cards = [];
+        const list = el(section, 'div');
+        const empty = el(section, 'p', 'No matching characters.', 'nr-help');
+        const select = button(controls, 'Select visible', () => {
+            const shown = cards.filter(c => !c.row.hidden && !c.box.disabled);
+            const checked = shown.some(c => !c.box.checked);
+            for (const card of shown) card.box.checked = checked;
+            refreshSelection();
+        });
+        const tools = el(footer, 'div', '', 'nr-actions');
+        const selection = el(tools, 'span', '', 'nr-selection');
+        selection.setAttribute('aria-live', 'polite');
+        const combine = button(tools, 'Combine selected', () => choose({ type: 'combine',
+            names: picked().filter(canCombine).map(c => c.group.name) }), 'nr-primary');
+        const optimize = button(tools, 'Optimize selected', () => choose({ type: 'optimizeMany',
+            uids: picked().filter(c => c.canOptimize).map(c => c.group.summaries[0].entry.uid) }));
+        const all = button(tools, 'Optimize all summaries', () => choose('optimize'));
+        all.disabled = !summaryConfigured || !!writeBlocked || !!scan.invalid.length;
+        const picked = () => cards.filter(c => c.box.checked && !c.box.disabled && !c.row.hidden);
+        const canCombine = c => c.group.rows.length && !c.action.disabled && !c.custom();
+        function refreshSelection() {
+            const chosen = picked();
+            characters.selected = new Set(chosen.map(c => c.group.name));
+            const updates = chosen.filter(canCombine).length;
+            const summaries = chosen.filter(c => c.canOptimize).length;
+            selection.textContent = chosen.length ? chosen.length + ' selected · ' + updates + ' to combine · '
+                + summaries + ' to optimize' : summaryConfigured ? 'Up to 2 paid requests per draft' : 'Local review';
+            combine.disabled = !updates;
+            optimize.disabled = !summaries;
+            combine.hidden = optimize.hidden = !chosen.length;
+            all.hidden = !!chosen.length || !count || !!search.value || filter.value !== 'all';
+            const visible = cards.filter(c => !c.row.hidden && !c.box.disabled);
+            select.disabled = !visible.length;
+            select.textContent = visible.length && visible.every(c => c.box.checked) ? 'Clear selection' : 'Select visible';
+        }
+        function showCards() {
+            characters.query = search.value;
+            characters.filter = filter.value;
+            characters.sort = sort.value;
+            const query = search.value.trim().toLowerCase();
+            const ordered = cards.sort((a,b) => (sort.value === 'tokens' ? b.tokens - a.tokens
+                : sort.value === 'updates' ? b.group.rows.length - a.group.rows.length : 0)
+                || a.group.name.localeCompare(b.group.name));
+            for (const { group, row, box, blocked } of ordered) {
+                const matches = { all: true, new: group.rows.length, current: !group.rows.length && !blocked,
+                    summary: group.summaries.length, blocked };
+                row.hidden = !matches[filter.value] || !group.name.toLowerCase().includes(query);
+                if (row.hidden) box.checked = false;
+            }
+            list.replaceChildren();
+            for (const card of ordered) list.append(card.row);
+            empty.hidden = !groups.length || ordered.some(c => !c.row.hidden);
+            refreshSelection();
+        }
+        search.oninput = filter.onchange = sort.onchange = showCards;
         const identityProblem = summaryIdentityProblem(scan);
-        if (identityProblem) el(section, 'div', identityProblem, 'nr-reason');
+        if (identityProblem) {
+            el(section, 'div', identityProblem, 'nr-reason');
+            button(section, 'Review unidentified memories', () => choose({ type: 'mode', summaryMode: false }));
+        }
         for (const group of scan.groups) {
             const built = summaryEvidence(group, summaryInputLimit);
             let template, activationError = '';
@@ -308,14 +378,46 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 try { template = activationTemplate(group, built.state, null, placement); }
                 catch (error) { activationError = error.message; }
             }
-            const row = el(group.rows.length ? section : archive, 'div', '', 'nr-summary-row');
+            const row = el(list, 'article', '', 'nr-summary-row');
+            const box = el(row, 'input');
+            box.type = 'checkbox';
+            box.checked = characters.selected?.has(group.name) ?? false;
+            box.setAttribute('aria-label', 'Select ' + group.name);
+            box.onchange = refreshSelection;
             const info = el(row, 'div');
             el(info, 'strong', group.name);
             const previous = group.summaries[0];
-            el(info, 'div', group.rows.length + (group.rows.length === 1 ? ' active update' : ' active updates')
-                + (previous ? ' · Includes existing summary' : ''), 'nr-help');
+            const last = [...group.rows, ...group.summaries].flatMap(r => r.blocks.map(b => b.timestamp)).sort().at(-1);
+            el(info, 'div', (group.rows.length ? group.rows.length + (group.rows.length === 1 ? ' active update' : ' active updates')
+                : 'No new updates') + (previous ? ' · Summary available' : '') + ' · ~' + tokens(group).toLocaleString() + ' tokens'
+                + (last ? ' · ' + last.slice(0, 10) : ''), 'nr-help');
+            const attention = el(info, 'span', 'Needs review', 'nr-attention');
+            const actions = el(row, 'div', '', 'nr-actions');
+            const canOptimize = group.summaries.length === 1 && summaryConfigured && !writeBlocked && !identityProblem;
+            const memories = el(row, 'details', '', 'nr-memories');
+            el(memories, 'summary', 'View memories');
+            for (const item of [...group.summaries, ...group.rows]) {
+                el(memories, 'small', (item.summary ? 'Current summary' : 'Update') + ' · UID ' + item.entry.uid);
+                el(memories, 'pre', item.entry.content);
+            }
+            if (group.summaries.length === 1) {
+                const uid = previous.entry.uid;
+                const shorten = button(actions, 'Optimize', () => choose({ type: 'optimizeOne', uid }));
+                shorten.setAttribute('aria-label', 'Optimize ' + group.name);
+                shorten.disabled = !canOptimize;
+                const edit = el(memories, 'details');
+                el(edit, 'summary', 'Check an edited copy');
+                const input = el(edit, 'textarea', '', 'text_pole');
+                input.rows = 8;
+                input.spellcheck = false;
+                input.placeholder = 'Paste the complete edited npc_update block';
+                input.setAttribute('aria-label', 'Edited draft for UID ' + uid);
+                const check = button(edit, 'Validate edited draft', () => choose({ type: 'optimizeOne', uid, editedText: input.value }));
+                check.disabled = true;
+                input.oninput = () => { check.disabled = !input.value.trim() || !canOptimize; };
+            }
             const rawTargets = malformedRawTargets(group);
-            const action = button(row, previous ? 'Update summary' : 'Create summary',
+            const action = button(actions, previous ? 'Update summary' : 'Create summary',
                 () => choose({ type: 'summary', group, activationOverride: selectedActivation(), rawOverrides: selectedRaw(), winners }), 'nr-primary');
             action.hidden = !group.rows.length || !summaryConfigured;
             const winners = [];
@@ -342,9 +444,12 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 kind: 'malformed-raw', uid: box.rawTarget.uid, blockId: box.rawTarget.blockId,
                 confirmed: true, issues: structuredClone(box.rawTarget.issues),
             }));
-            const refreshOverrides = () => {
+            const card = { group, row, box, action, canOptimize, tokens: tokens(group),
+                custom: () => selectedActivation() || selectedRaw().length || winners.length || group.tieGroups.some(t => t.conflicts.length) };
+            cards.push(card);
+            const refreshOverrides = (initial = false) => {
                 const activationOverride = selectedActivation(), rawOverrides = selectedRaw();
-                const preview = summaryEvidence(group, summaryInputLimit, rawOverrides, winners);
+                const preview = initial === true ? built : summaryEvidence(group, summaryInputLimit, rawOverrides, winners);
                 let previewReason = identityProblem || preview.reason || '';
                 if (!previewReason) {
                     try { activationTemplate(group, preview.state, activationOverride, placement); }
@@ -352,6 +457,12 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
                 }
                 const unavailable = !summaryWritable || !summaryConfigured || Boolean(writeBlocked);
                 action.disabled = unavailable || Boolean(previewReason || (activationError && !sources.length));
+                card.blocked = Boolean(identityProblem || group.summaries.length > 1 || (group.rows.length && previewReason));
+                attention.hidden = !card.blocked;
+                row.className = card.blocked ? 'nr-summary-row nr-needs-review' : 'nr-summary-row';
+                box.disabled = !canOptimize && !canCombine(card);
+                if (box.disabled) box.checked = false;
+                if (initial !== true) refreshSelection();
                 const override = activationOverride || rawOverrides.length;
                 action.textContent = override ? 'Draft with selected settings' : previous ? 'Update summary' : 'Create summary';
                 overrideReason.textContent = previewReason === 'Conflicting activation settings across summary sources'
@@ -401,14 +512,10 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             const sourcesPanel = el(options, 'details');
             el(sourcesPanel, 'summary', 'Source IDs');
             el(sourcesPanel, 'div', group.rows.map(item => item.entry.uid).join(', '), 'nr-help');
-            refreshOverrides();
-            if (previous) {
-                const details = el(row, 'details');
-                el(details, 'summary', 'Current summary');
-                el(details, 'pre', previous.entry.content);
-            }
+            refreshOverrides(true);
+            if (group.summaries.length > 1) el(row, 'p', 'Multiple active summaries need review.', 'nr-reason');
         }
-        section.append(archive);
+        showCards();
         return;
     }
     const invalid = invalidScopes(scan);
@@ -508,11 +615,10 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
     const summary = el(footer, 'div', '', 'nr-selection');
     summary.setAttribute('aria-live','polite');
     const actions = el(footer, 'div', '', 'nr-actions');
-    button(actions, 'History', () => choose('history'), writeBlocked ? 'nr-primary' : '');
     let assess;
     if (canAssess && !writeBlocked) {
         if (!configured) button(actions, 'Set up assessment', () => choose('setup'), 'nr-primary');
-        else assess = button(actions, pending.length ? 'Assess candidates' : 'Reassess candidates',
+        else assess = button(actions, pending.length ? 'Check for redundant memories' : 'Recheck memories',
             () => choose('assess'), pending.length && !ready.length ? 'nr-primary' : '');
     }
     const select = button(actions, 'Select eligible', () => {
@@ -529,7 +635,7 @@ export function renderReview({ scan, main, footer, label, selected, writable, ch
             box.checked = selected.has(row);
             wrap.setAttribute('data-selected', String(box.checked));
         }
-        if (assess) assess.hidden = selected.size > 0;
+        if (assess) assess.hidden = selected.size > 0 && !pending.length;
         select.textContent = selected.size && selected.size === ready.length ? 'Clear selection' : 'Select eligible';
         apply.disabled = !writable || !selected.size;
         const count = selectionRequestLimit(selectionSets(scan.groups, selected));
@@ -673,7 +779,10 @@ export function renderSummaryRetry({ main, footer, label, group, state, retry, m
     let preview;
     try { preview = JSON.parse(retry.draft)?.content; } catch { /* Show the incomplete response as plain text. */ }
     el(details, 'pre', typeof preview === 'string' ? preview : retry.draft);
-    const field = el(main, 'label', 'Output token limit for this attempt ', 'nr-limit');
+    const advanced = el(main, 'details');
+    el(advanced, 'summary', 'Advanced settings');
+    advanced.hidden = clarify;
+    const field = el(advanced, 'label', 'Output token limit for this attempt ', 'nr-limit');
     field.hidden = clarify;
     const limit = el(field, 'input', '', 'text_pole');
     limit.type = 'number';
@@ -693,10 +802,109 @@ export function renderSummaryRetry({ main, footer, label, group, state, retry, m
     };
 }
 
-export function renderSummaryProposal({ main, footer, label, group, state, result, template, choose }) {
-    main.replaceChildren();
-    footer.replaceChildren();
-    el(main, 'h3', group.name + ' · Validated summary');
+// Compare whole memory lines, preserving whitespace and duplicate occurrences.
+// This is a text comparison, not a claim that the meaning was verified.
+function compareText(parent, original, proposed, headings = ['Original', 'Proposed']) {
+    el(parent, 'p', 'Highlighted lines differ. Check the original (coral) against the proposal (mint).', 'nr-help');
+    const pair = el(parent, 'div', '', 'nr-pair nr-summary-diff');
+    const sources = [];
+    const lines = [original, proposed].map(text => text.split(/(?<=\n)/));
+    for (const [index, side] of lines.entries()) {
+        const column = el(pair, 'div');
+        el(column, 'small', headings[index]);
+        const pre = el(column, 'pre');
+        const counts = new Map();
+        for (const line of lines[1-index]) counts.set(line, (counts.get(line) || 0) + 1);
+        for (const line of side) {
+            const remaining = counts.get(line) || 0;
+            if (remaining) counts.set(line, remaining - 1);
+            const text = el(pre, remaining ? 'span' : index ? 'ins' : 'del', line);
+            if (!index) sources.push({ line, text });
+        }
+    }
+    return sources;
+}
+
+function fieldTitle(field) {
+    return field.label || field.counterpart + ' · ' + field.property;
+}
+
+function sourceLine(lines, field) {
+    if (field.label) return lines.filter(item => item.line.startsWith('- ' + field.label + '='))
+        [field.occurrence - 1]?.text;
+    const matches = lines.filter(item => item.line.trimStart().startsWith('- ' + field.counterpart + '=')
+        && item.line.includes(field.property + '='));
+    return matches.length === 1 ? matches[0].text : null;
+}
+
+function draftEditor(parent, content, changed, submit) {
+    const editor = el(parent, 'details', '', 'nr-editor');
+    el(editor, 'summary', 'Edit draft');
+    const input = el(editor, 'textarea', '', 'text_pole');
+    input.rows = 10;
+    input.value = content;
+    input.setAttribute('aria-label', 'Edit proposed memory');
+    const status = el(editor, 'p', 'Edits require a new check against the original evidence.', 'nr-help');
+    const validate = button(editor, 'Revalidate', () => submit(input.value));
+    validate.disabled = true;
+    input.oninput = () => {
+        validate.disabled = !input.value.trim();
+        status.textContent = 'Unsaved edits · Revalidate before applying.';
+        changed(input.value);
+    };
+    return { input, editor, status };
+}
+
+export function renderSummarySet({main, footer, label, drafts, choose}) {
+    const picked = new Set(drafts.filter(d => d.selected && d.result && d.edit === undefined));
+    const apply = button(footer, 'Apply selected summaries', () =>
+        choose({ type: 'saveSummaries', drafts: drafts.filter(d => picked.has(d)) }), 'nr-primary');
+    button(footer, 'Discard drafts', () => choose('discardSummaries'));
+    function refresh() {
+        apply.disabled = !picked.size;
+        label.textContent = picked.size + ' of ' + drafts.length + ' selected · Review each character before saving.';
+    }
+    for (const draft of drafts) {
+        const card = el(main, 'section', '', 'nr-optimize');
+        const line = el(card, 'label');
+        const box = el(line, 'input');
+        box.type = 'checkbox';
+        box.checked = picked.has(draft);
+        box.disabled = !draft.result || draft.edit !== undefined;
+        box.onchange = () => {
+            draft.selected = box.checked;
+            if (box.checked) picked.add(draft);
+            else picked.delete(draft);
+            refresh();
+        };
+        el(line, 'strong', draft.group.name);
+        if (!draft.result) {
+            el(card, 'p', 'No validated draft. Review this character individually.', 'nr-reason');
+            const details = el(card, 'details');
+            el(details, 'summary', 'Why this draft is unavailable');
+            el(details, 'p', draft.failure);
+            continue;
+        }
+        const panel = el(card, 'details');
+        el(panel, 'summary', 'Review summary · ' + draft.group.rows.length + ' updates');
+        panel.open = draft.edit !== undefined;
+        renderSummaryProposal({ main: panel, label, choose, ...draft, batch: true,
+            onEdit: value => {
+                draft.edit = value;
+                box.disabled = true;
+                box.checked = false;
+                box.onchange();
+            } });
+    }
+    refresh();
+}
+
+export function renderSummaryProposal({ main, footer, label, group, state, result, template, choose, batch = false, onEdit, edit, failure }) {
+    if (!batch) {
+        main.replaceChildren();
+        footer.replaceChildren();
+    }
+    const title = el(main, 'h3', group.name + ' · Validated summary');
     if (state.winners?.length) el(main, 'div', 'Winning updates\n' + winnerText(state), 'nr-persistent-notice');
     if (result.openThreads?.length) {
         const panel = el(main, 'details');
@@ -707,19 +915,17 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
             el(panel, 'blockquote', quote);
         }
     }
-    const pair = el(main, 'div', '', 'nr-pair nr-summary-diff');
-    const previous = el(pair, 'div');
-    el(previous, 'small', 'Previous summary');
-    el(previous, 'pre', state.previousSummary?.content || 'No existing summary.');
-    const next = el(pair, 'div');
-    el(next, 'small', 'Proposed summary');
-    el(next, 'pre', result.content);
+    const original = [...group.summaries, ...group.rows].map(row => row.entry.content).join('\n');
+    compareText(main, original, result.content, ['Current memories', 'Proposed summary']);
     const before = (state.previousSummary?.content.length || 0)
         + state.updates.reduce((total, update) => total + update.content.length, 0);
     el(main, 'p', 'Estimated input text: ~' + Math.ceil(before / 4) + ' → ~'
-        + estimate(result.content) + ' tokens · Activation template UID ' + template.uid, 'nr-help');
+        + estimate(result.content) + ' tokens', 'nr-help');
+    const settings = el(main, 'details');
+    el(settings, 'summary', 'Activation settings');
+    el(settings, 'p', 'Activation template UID ' + template.uid, 'nr-help');
     if (template.policy)
-        el(main, 'p', 'Activation policy: keys merged across all sources; role from '
+        el(settings, 'p', 'Activation policy: keys merged across all sources; role from '
             + (template.policy.role === 'previous-summary' ? 'the previous summary' : 'the newest update')
             + '. Existing source activation values are not rewritten.', 'nr-help');
     if (template.override)
@@ -734,18 +940,37 @@ export function renderSummaryProposal({ main, footer, label, group, state, resul
     const list = el(coverage, 'div', '', 'nr-coverage');
     for (const item of result.coverage)
         el(list, 'div', item.id + ' · ' + item.disposition + (item.reason ? ' · ' + item.reason : ''), 'nr-help');
-    label.textContent = 'The draft passed validation. Review the summary before applying it. No entries have changed.';
-    button(footer, 'Back', () => choose('review'));
-    button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
+    let apply;
+    if (!batch) {
+        label.textContent = 'Draft checked. Nothing has changed yet.';
+        button(footer, 'Discard draft', () => choose('review'));
+        apply = button(footer, 'Apply summary', () => choose('applySummary'), 'nr-primary');
+    }
+    const editor = draftEditor(main, result.content, value => {
+        title.textContent = group.name + ' · Edits need validation';
+        if (apply) {
+            apply.disabled = true;
+            label.textContent = 'Revalidate your edits before saving.';
+        }
+        onEdit(value);
+    }, value => choose({ type: 'editSummary', group, value }));
+    if (edit !== undefined) {
+        editor.editor.open = true;
+        editor.input.value = edit;
+        editor.input.oninput();
+        if (failure) editor.status.textContent = failure;
+    }
 }
 
-export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection }) {
+export function renderOptimizations({ main, footer, label, rows, tokenizer, writable, choose, selection, edits = new Map() }) {
     const picked = new Set(selection ?? rows.filter(row => row.validated && row.preselected));
     el(main, 'h3', 'Optimize · ' + rows.length + ' active summaries');
-    el(main, 'p', 'Optimize prompt v' + OPTIMIZE_PROMPT_VERSION + ' · Full entry token counts using ' + tokenizer
-        + '. Savings of 15% or more are preselected. Validated drafts and confirmed manual overrides can be selected, even if they use more tokens. Review each comparison for missing character meaning or development, weakened conditions or false attribution, retained episode material, and invented motives, unsupported generalizations, additions or new contradictions. Validation can miss errors.', 'nr-help');
-    const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: [...picked] }), 'nr-primary');
-    button(footer, 'Back to summaries', () => choose('discardOptimizations'));
+    el(main, 'p', 'Checked drafts saving at least 15% are selected by default. Compare the highlighted changes, especially promises, boundaries and relationships.', 'nr-help');
+    const technical = el(main, 'details');
+    el(technical, 'summary', 'Technical details');
+    el(technical, 'p', 'Optimize prompt v' + OPTIMIZE_PROMPT_VERSION + ' · Tokenizer: ' + tokenizer);
+    const apply = button(footer, 'Apply selected', () => choose({ type: 'applyOptimizations', selected: rows.filter(row => picked.has(row)) }), 'nr-primary');
+    button(footer, 'Discard drafts', () => choose('discardOptimizations'));
     function refresh() {
         const saved = [...picked].reduce((n, row) => n + row.before - row.after, 0);
         label.textContent = (writable ? '' : 'Review only · ') + picked.size + ' selected · '
@@ -764,34 +989,80 @@ export function renderOptimizations({ main, footer, label, rows, tokenizer, writ
             else picked.delete(row);
             refresh();
         };
-        el(line, 'strong', row.name + ' · UID ' + row.uid);
+        el(line, 'strong', row.name);
+        el(technical, 'div', row.name + ' · UID ' + row.uid);
         const percent = row.after ? ' · ' + (Math.floor(10000 * (row.before - row.after) / row.before) / 100) + '%' : '';
         el(line, 'span', (row.before ?? '—') + ' → ' + (row.after ?? '—') + ' tokens' + percent);
         if (row.edited) el(card, 'div', 'Edited draft · checked against the active summary', 'nr-help');
-        el(card, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
+        const decision = el(card, 'div');
+        const status = el(card, 'p', '', 'nr-help');
+        const findings = [];
+        if (row.reviewRequired) {
+            el(decision, 'p', 'Needs review · Independent validation did not pass.', 'nr-reason');
+            for (const issue of row.findings || []) {
+                const finding = el(decision, 'div', '', 'nr-finding');
+                el(finding, 'strong', (issue.field ? fieldTitle(issue.field) + ' · ' : '') + issue.meaning);
+                el(finding, 'p', issue.impact + ' ' + issue.correction);
+                if (issue.field) findings.push({ finding, field: issue.field });
+            }
+            const details = el(card, 'details');
+            el(details, 'summary', 'Validation details');
+            el(details, 'div', row.reason, 'nr-reason');
+        } else el(decision, 'div', row.reason || 'Validated', row.validated ? 'nr-help' : 'nr-reason');
         if (row.content) {
             const panel = el(card, 'details');
             el(panel, 'summary', row.reviewRequired ? 'Compare versions for manual review' : 'Compare versions');
-            const pair = el(panel, 'div', '', 'nr-pair nr-summary-diff');
-            for (const [heading, text] of [['Original', row.original], ['Proposed', row.content]]) {
-                const column = el(pair, 'div');
-                el(column, 'small', heading);
-                el(column, 'pre', text);
+            panel.open = rows.length === 1 || edits.has(row.uid);
+            if (row.checks?.length) {
+                const checks = el(decision, 'details');
+                el(checks, 'summary', 'What the validator checked');
+                for (const check of row.checks)
+                    el(checks, 'div', fieldTitle(check) + (check.status === 'preserved'
+                        ? ' · Meaning preserved' : ' · Scene detail omitted'));
+            }
+            const lines = compareText(panel, row.original, row.content);
+            for (const { finding, field } of findings) {
+                const text = sourceLine(lines, field);
+                if (text) button(finding, 'Show affected passage', () => {
+                    panel.open = true;
+                    for (const line of lines) line.text.className = '';
+                    text.className = 'nr-affected';
+                    text.scrollIntoView({ block: 'center' });
+                });
+            }
+            let review;
+            if (writable && (row.reviewRequired || row.validated)) {
+                const editor = draftEditor(panel, row.content, value => {
+                    edits.set(row.uid, value);
+                    status.textContent = 'Edits need validation. The comparison shows the last checked draft.';
+                    decision.hidden = true;
+                    box.checked = false;
+                    box.disabled = true;
+                    if (review) review.disabled = true;
+                    box.onchange();
+                }, editedText => choose({ type: 'optimizeOne', uid: row.uid, editedText, selected: [...picked] }));
+                if (edits.has(row.uid)) {
+                    editor.editor.open = true;
+                    editor.input.value = edits.get(row.uid);
+                    editor.input.oninput();
+                }
             }
             if (row.reviewRequired && writable) {
                 const approved = () => {
                     review.hidden = true;
+                    status.textContent = 'Manually approved · Independent validation did not pass.';
                     box.disabled = false;
                     el(panel, 'p', 'Manually reviewed' + (row.structureChanges?.changed
                         ? ' with explicit structure-change override' : '') + '. Independent validation did not pass.', 'nr-help');
                 };
-                const review = button(panel, 'Confirm manual review and select', () => {
+                review = button(panel, 'Confirm manual review and select', () => {
                     if (!confirmManualReview(row, message => confirm(message))) return;
                     approved();
                     box.checked = true;
                     box.onchange();
                 });
-                if (manuallyReviewed(row)) approved();
+                if (edits.has(row.uid)) review.disabled = true;
+                else if (manuallyReviewed(row)) approved();
             }
         }
     }

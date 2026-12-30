@@ -312,6 +312,8 @@ async function finishSummary(batch, expected, name, content, values, io) {
         }
         item.disabled = await hash(entry);
         item.activated = await hash({ ...entry, disable: false });
+        // The host may supply extra defaults absent from a sparse source entry.
+        if (batch.optimize) batch.savedActivationHash = await hash(validateActivation(entry));
         item.status = 'created';
         batch.status = 'created';
         io.persist();
@@ -542,19 +544,30 @@ function intactEditedBatch(batch, data, scan, later) {
     const [group] = previous.groups;
     if (previous.invalid.length || previous.groups.length !== 1
         || group.rows.length + group.summaries.length !== sources.length) return false;
-    const entry = data.entries[created.uid];
-    if (entry.disable === true) {
-        // A subsequent compaction can legitimately retire an edited summary.
-        return entry.comment === summaryComment(group.name)
-            && later.some(next => next.book === batch.book && next.kind === 'summary'
-                && next.status === 'complete' && next.items.some(i => i.operation === 'disable'
-                    && i.uid === created.uid && i.before === false
-                    && ['verified', 'changed externally'].includes(i.status)));
+    // A confirmed Optimize record still explains why the previous copy is
+    // inactive. Follow only verified, forward links to the same NPC.
+    let uid = created.uid;
+    for (const next of later) {
+        if (data.entries[uid].disable !== true) break;
+        if (data.entries[uid].comment !== summaryComment(group.name)) return false;
+        if (next.book !== batch.book || next.kind !== 'summary') continue;
+        const source = next.items.find(i => i.operation === 'disable' && i.uid === uid
+            && i.before === false && ['verified', 'changed externally'].includes(i.status));
+        if (!source) continue;
+        if (next.status === 'complete') return true;
+        if (next.status !== 'resolved' || next.optimize !== true || next.undoStarted
+            || next.templateUid !== uid || next.items.length !== 2 || source.status !== 'verified'
+            || next.items.some(i => i.field)) continue;
+        const copy = next.items.find(i => i.operation === 'create');
+        if (!copy || !['verified', 'changed externally'].includes(copy.status)
+            || copy.uid !== next.summaryUid || !Number.isSafeInteger(copy.uid)
+            || copy.uid === uid || data.entries[copy.uid]?.uid !== copy.uid) return false;
+        uid = copy.uid;
     }
-    if (entry.disable !== false || !['verified', 'changed externally', 'superseded'].includes(created.status)
+    if (data.entries[uid].disable !== false || !['verified', 'changed externally', 'superseded'].includes(created.status)
         || summaryScanProblem(scan, group.name)) return false;
     const current = scan.groups.find(g => g.name === group.name);
-    return current?.summaries.length === 1 && current.summaries[0].entry.uid === created.uid;
+    return current?.summaries.length === 1 && current.summaries[0].entry.uid === uid;
 }
 
 export function unresolvedSummaryBatches(history, book, data) {
@@ -615,13 +628,34 @@ export async function inspectSummaryBatch(batch, data) {
         for (const row of group?.summaries || []) {
             summaries.push({ uid: row.entry.uid, exact: await hash(row.entry.content) === batch.contentHash });
         }
-        comparison = { unchanged, identity, summaries, activeUpdates: group?.rows.length || 0,
+        comparison = { name: group?.name, unchanged, identity, summaries, activeUpdates: group?.rows.length || 0,
             draftMatches: Boolean(entry?.content && await hash(entry.content) === batch.contentHash),
             clean: !summaryScanProblem(current) };
     }
     const stoppedEarly = batch.status === 'interrupted' && ['creating', 'writing', 'created'].includes(created.status)
         && originals.every(item => item.status === 'pending');
-    return { uid, state, changed, modified, inactive, missing, ambiguous, comparison, count: originals.length, stoppedEarly,
+    // A final coordination failure can leave both writes verified but the batch open.
+    // Never infer success from matching text alone or renew the original Undo hashes.
+    let matchingOptimization = false;
+    const source = originals[0];
+    if (batch.kind === 'summary' && batch.optimize === true && !batch.undoStarted
+        && ['complete', 'activated', 'interrupted'].includes(batch.status)
+        && originals.length === 1 && batch.templateUid === source.uid && source.status === 'verified'
+        && !created.field && !source.field && ['verified', 'changed externally'].includes(created.status)
+        && state === 'active' && comparison?.clean && comparison.unchanged === 1
+        && comparison.summaries.length === 1 && comparison.summaries[0].uid === uid
+        && comparison.summaries[0].exact && entry.comment === data.entries[source.uid].comment) {
+        try {
+            const settings = await hash(validateActivation(entry));
+            // Older journals only have the source template and full activated copy.
+            const copyMatches = batch.savedActivationHash
+                ? settings === batch.savedActivationHash
+                : settings === batch.templateHash || await hash(entry) === created.activated;
+            matchingOptimization = copyMatches
+                && await hash(validateActivation(data.entries[source.uid])) === batch.templateHash;
+        } catch { /* Unsupported settings require individual inspection. */ }
+    }
+    return { uid, state, changed, modified, inactive, missing, ambiguous, comparison, matchingOptimization, count: originals.length, stoppedEarly,
         canReview: stoppedEarly && !batch.undoStarted && state === 'inactive'
             && modified.length > 0 && modified.length === changed.length,
         canKeep: stoppedEarly && !changed.length && state === 'inactive' };

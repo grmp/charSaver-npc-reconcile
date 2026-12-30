@@ -109,8 +109,7 @@ const activationSelector = () => body.tree.find(element =>
     element.attributes['aria-label'] === 'Activation template for Lena');
 const rawCheckbox = () => body.tree.find(element => element.rawTarget?.blockId === '1:0');
 async function selectCombinedOverrides() {
-    await until(() => find('NPC summaries'));
-    find('NPC summaries').onclick();
+    await until(() => find('Characters'));
     await until(() => activationSelector() && rawCheckbox());
     assert.equal(find('Create summary').disabled, true);
 
@@ -184,7 +183,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     data.entries[3] = entry(3, malformedBlock().replace('name="Lena"', 'name="Other"'), 3);
     data.entries[4] = entry(4, cleanBlock(2).replace('name="Lena"', 'name="Other"'), 4);
     const unrelatedContent = data.entries[3].content;
-    const run = find('Scan now').onclick();
+    const run = find('Review memories').onclick();
     await selectCombinedOverrides();
     repairNextGeneration = true;
     draftButton().onclick();
@@ -229,7 +228,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     assert.equal(requests.length, 3);
     assert.deepEqual(warnings, []);
     assert.ok(input.disabled && form.inert && modal());
-    find('Close / cancel').onclick();
+    find('Close').onclick();
     await run;
     assert.ok(!input.disabled && !form.inert && !modal());
 
@@ -237,7 +236,7 @@ test('combined overrides repair format with approval and scope the post-apply sc
     shareData = true;
     storage.clear();
     warnings.length = confirmations.length = requests.length = writes.length = observedStates.length = 0;
-    const staleRun = find('Scan now').onclick();
+    const staleRun = find('Review memories').onclick();
     await selectCombinedOverrides();
     draftButton().onclick();
     await until(() => find('Apply summary'));
